@@ -9,3 +9,17 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Dataset: raw logs (189 MB) and the processed parquet files.
+# See data/README.md for how to get them.
+data/*
+!data/README.md
+
+# macOS
+.DS_Store
+
+# Test caches
+.pytest_cache
+
+# Claude
+.claude
