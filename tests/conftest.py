@@ -7,7 +7,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from battery_sandbox import data
+from battery_sandbox import data, fit_ecm
 
 
 @pytest.fixture(scope="session")
@@ -57,3 +57,12 @@ def validation_frame(processed_dir: Path) -> pl.DataFrame:
 @pytest.fixture(scope="session")
 def manifest(processed_dir: Path) -> pl.DataFrame:
     return data.load_manifest(processed_dir)
+
+
+@pytest.fixture(scope="session")
+def labeled_fit(fit_frame: pl.DataFrame, manifest: pl.DataFrame) -> pl.DataFrame:
+    """The HPPC rows with ``pulse_id``, ``c_rate`` and ``qualified`` added.
+
+    Uses the C/20 capacity the manifest recorded, the same one ``soc`` used.
+    """
+    return fit_ecm.label_pulses(fit_frame, capacity_ah=manifest["capacity_ah"][0])

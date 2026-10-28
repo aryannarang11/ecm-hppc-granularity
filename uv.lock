@@ -30,6 +30,7 @@ name = "battery-sandbox"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "casadi" },
     { name = "matplotlib" },
     { name = "numpy" },
     { name = "polars" },
@@ -46,6 +47,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "casadi", specifier = ">=3.7.2" },
     { name = "matplotlib", specifier = ">=3.11.1" },
     { name = "numpy", specifier = ">=2.5.3" },
     { name = "polars", specifier = ">=1.44.1" },
