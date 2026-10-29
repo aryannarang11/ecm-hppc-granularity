@@ -109,9 +109,13 @@ def test_ocv() -> None:
     )
 
 
+# The 3RC tau ranges, in s, fastest first.
+_THREE_RC = ((0.2, 6.0), (6.0, 100.0), (100.0, 1200.0))
+
+
 # Forward model.  No data needed.  Compared with a general ODE solver that
-# shares no code with simulate_2rc.
-def test_simulate_2rc() -> None:
+# shares no code with simulate_rc.
+def test_simulate_rc() -> None:
     # Rows like an HPPC window: 0.1 s in the pulse, one zero-dt row, 1 s in the
     # rest.  The current changes level inside the pulse, and there is a short
     # charge in the rest.
@@ -126,42 +130,42 @@ def test_simulate_2rc() -> None:
     # Every parameter changes at every row, as SOC and cell temperature do.
     rng = np.random.default_rng(0)
 
-    def varying(value: float) -> np.ndarray:
-        return value * np.exp(0.3 * rng.normal(size=len(time)))
+    def varying(*values: float) -> np.ndarray:
+        return np.array(values)[:, None] * np.exp(
+            0.3 * rng.normal(size=(len(values), len(time)))
+        )
 
     ocv = 3.7 + 0.01 * rng.normal(size=len(time))
-    r0, r1, tau1 = varying(0.03), varying(0.01), varying(3.0)
-    r2, tau2 = varying(0.02), varying(200.0)
-    v2_start = -0.004
+    r0 = varying(0.03)[0]
+    r, tau = varying(0.01, 0.015, 0.02), varying(1.0, 30.0, 300.0)
+    v_slow_start = -0.004
 
     # Expected: integrate dv/dt = -v / tau + i * r / tau through each interval
     # with solve_ivp.  A row's current and parameters hold until the next row.
-    v1, v2 = [0.0], [v2_start]
+    v = [np.array([0.0, 0.0, v_slow_start])]
     for k in range(len(time) - 1):
         if time[k + 1] == time[k]:
-            v1.append(v1[-1])
-            v2.append(v2[-1])
+            v.append(v[-1])
             continue
-        rates = np.array([1 / tau1[k], 1 / tau2[k]])
-        targets = current[k] * np.array([r1[k], r2[k]])
+        rates, targets = 1 / tau[:, k], current[k] * r[:, k]
         solution = solve_ivp(
-            lambda _, v, rates=rates, targets=targets: rates * (targets - v),
+            lambda _, y, rates=rates, targets=targets: rates * (targets - y),
             (time[k], time[k + 1]),
-            [v1[-1], v2[-1]],
+            v[-1],
             rtol=1e-12,
             atol=1e-14,
         )
-        v1.append(solution.y[0, -1])
-        v2.append(solution.y[1, -1])
-    expected = ocv + current * r0 + np.array(v1) + np.array(v2)
+        v.append(solution.y[:, -1])
+    expected = ocv + current * r0 + np.sum(v, axis=1)
 
-    simulated = fit_ecm.simulate_2rc(
-        time, current, ocv, r0, r1, tau1, r2, tau2, v2_start=v2_start
+    simulated = fit_ecm.simulate_rc(
+        time, current, ocv, r0, r, tau, v_slow_start=v_slow_start
     )
     assert simulated == pytest.approx(expected, abs=1e-9), (
-        "simulate_2rc must match an ODE solver step for step, with the current "
-        "and every parameter changing from row to row.  A difference means a "
-        "step uses the wrong row's current, parameters or time step."
+        "simulate_rc must match an ODE solver step for step, with the current "
+        "and every parameter changing from row to row, and the leftover voltage "
+        "on the last branch only.  A difference means a step uses the wrong "
+        "row's current, parameters or time step."
     )
 
 
@@ -173,7 +177,7 @@ def _synthetic_hppc(
     frames, leftovers = [], []
     for test_degc in (0.0, 25.0):
         for k, soc_pre in enumerate([0.9, 0.7, 0.5, 0.3]):
-            v2_start = -0.001 * k  # 0 to -3 mV
+            v_slow_start = -0.001 * k  # 0 to -3 mV
             time = np.concatenate(
                 [[0.0], np.arange(1.0, 11.0, 0.1), np.arange(11.0, 1211.0)]
             )
@@ -185,10 +189,9 @@ def _synthetic_hppc(
             cell = test_degc + 0.5 * np.clip(time - 1.0, 0, 10) / 10 * np.exp(
                 -np.clip(time - 11.0, 0, None) / 300
             )
-            params = true.at(soc, cell)
             ocv = fit_ecm.ocv(curve, soc) + 0.002  # a C/20-like offset
-            voltage = fit_ecm.simulate_2rc(
-                time, current, ocv, *params.values(), v2_start=v2_start
+            voltage = fit_ecm.simulate_rc(
+                time, current, ocv, **true.at(soc, cell), v_slow_start=v_slow_start
             )
             frames.append(
                 pl.DataFrame(
@@ -207,11 +210,11 @@ def _synthetic_hppc(
                     }
                 )
             )
-            leftovers.append(v2_start)
+            leftovers.append(v_slow_start)
     return pl.concat(frames), leftovers
 
 
-# The one-stage fit.  No data needed.  Synthetic pulses from a known LUT.
+# The one-stage fit.  No data needed.  Synthetic pulses from a known 3RC LUT.
 def test_fit_lut_recovers_a_known_lut() -> None:
     soc_nodes = np.linspace(0.0, 1.0, 21)
     temp_nodes = np.arange(-5.0, 31.0, 5.0)
@@ -219,19 +222,20 @@ def test_fit_lut_recovers_a_known_lut() -> None:
     # Arrhenius in temperature: log values straight in 1/T.
     arrhenius = (1 / (temp_nodes[:, None] + 273.15) - 1 / 298.15) * 3000
 
-    def surface(at_25: float, soc_slope: float) -> np.ndarray:
-        return at_25 * np.exp(soc_slope * soc + arrhenius)
+    def surface(at_25: float, soc_slope: float, temp_scale: float = 1.0) -> np.ndarray:
+        return at_25 * np.exp(soc_slope * soc + temp_scale * arrhenius)
 
     # Straight in log along SOC and 1/T, so both penalties are 0 at the answer.
+    # Each tau stays inside its range at every node.
     true = fit_ecm.Lut(
         1.0,
         temp_nodes,
         soc_nodes,
         r0=surface(0.03, -0.5),
-        r1=surface(0.012, -0.3),
-        tau1=surface(2.0, 0.4) * np.exp(-0.5 * arrhenius),
-        r2=surface(0.025, -0.6),
-        tau2=surface(150.0, 0.5) * np.exp(-0.5 * arrhenius),
+        r=np.array([surface(0.012, -0.3), surface(0.015, -0.4), surface(0.025, -0.6)]),
+        tau=np.array(
+            [surface(1.0, 0.4, 0.5), surface(20.0, 0.4, 0.5), surface(300.0, 0.5, 0.5)]
+        ),
     )
     curve = pl.DataFrame({"soc": [0.0, 0.5, 1.0], "ocv_v": [3.0, 3.6, 4.2]})
     labeled, leftovers = _synthetic_hppc(true, curve)
@@ -242,31 +246,37 @@ def test_fit_lut_recovers_a_known_lut() -> None:
         1.0,
         smoothing_soc=1e-6,
         smoothing_temp=1e-6,
+        n_rc=3,
+        tau_ranges=_THREE_RC,
         soc_nodes=soc_nodes,
         temp_nodes=temp_nodes,
     )
 
     at = (diagnostics.pulses["soc"], diagnostics.pulses["cell_temp_degc"])
     fitted, expected = lut.at(*at), true.at(*at)
-    for name in fit_ecm.PARAMETERS:
+    for name in ("r0", "r", "tau"):
         assert fitted[name] == pytest.approx(expected[name], rel=0.02), (
             f"{name} at the pulse SOCs and temperatures must match the LUT the "
             "pulses were built from."
         )
-    assert diagnostics.pulses["v2_start_v"].to_list() == pytest.approx(
+    assert diagnostics.pulses["v_slow_start_v"].to_list() == pytest.approx(
         leftovers, abs=2e-4
-    ), "The fitted leftover v2 at each pulse start must match the one simulated."
+    ), "The fitted leftover voltage at each pulse start must match the one simulated."
 
 
-# The CasADi model inside the fit.  No data needed.  Compared with simulate_2rc,
-# which test_simulate_2rc checks against the analytic answer.
-def test_casadi_voltage_matches_simulate_2rc() -> None:
+# The CasADi model inside the fit.  No data needed.  Compared with simulate_rc,
+# which test_simulate_rc checks against the analytic answer.
+def test_casadi_voltage_matches_simulate_rc() -> None:
     soc_nodes = np.linspace(0.0, 1.0, 11)
     temp_nodes = np.arange(-5.0, 31.0, 5.0)
     rng = np.random.default_rng(0)
-    base = np.log([0.03, 0.01, 2.0, 0.02, 300.0])[:, None, None]
-    log_values = base + 0.3 * rng.normal(size=(5, len(temp_nodes), len(soc_nodes)))
-    lut = fit_ecm.Lut(1.0, temp_nodes, soc_nodes, *np.exp(log_values))
+    # r0, r1, r2, r3, tau1, tau2, tau3
+    base = np.log([0.03, 0.01, 0.015, 0.02, 1.0, 30.0, 300.0])[:, None, None]
+    log_values = base + 0.3 * rng.normal(size=(7, len(temp_nodes), len(soc_nodes)))
+    values = np.exp(log_values)
+    lut = fit_ecm.Lut(
+        1.0, temp_nodes, soc_nodes, r0=values[0], r=values[1:4], tau=values[4:]
+    )
 
     # One window: pre-pulse row, 10 s pulse at 0.1 s, 300 s rest at 1 s.  SOC
     # and cell temperature cross several nodes, so every row reads different
@@ -291,18 +301,19 @@ def test_casadi_voltage_matches_simulate_2rc() -> None:
     )
     curve = pl.DataFrame({"soc": [0.0, 0.5, 1.0], "ocv_v": [3.0, 3.6, 4.2]})
     window = fit_ecm._window(frame, curve, soc_nodes, temp_nodes)
-    v2_start = -0.003
+    v_slow_start = -0.003
 
-    nodes = [ca.DM(values.ravel()) for values in log_values]
-    casadi_v = np.array(
-        ca.evalf(fit_ecm._window_voltage(window, nodes, ca.DM(v2_start)))
+    nodes = [ca.DM(v.ravel()) for v in log_values]
+    expression = fit_ecm._window_voltage(
+        window, nodes[0], nodes[1:4], nodes[4:], ca.DM(v_slow_start)
     )
-    ocv = 3.7 - v2_start + fit_ecm.ocv(curve, soc) - fit_ecm.ocv(curve, soc[:1])
-    numpy_v = fit_ecm.simulate_2rc(
-        time, current, ocv, *lut.at(soc, cell).values(), v2_start=v2_start
+    casadi_v = np.array(ca.evalf(expression))
+    ocv = 3.7 - v_slow_start + fit_ecm.ocv(curve, soc) - fit_ecm.ocv(curve, soc[:1])
+    numpy_v = fit_ecm.simulate_rc(
+        time, current, ocv, **lut.at(soc, cell), v_slow_start=v_slow_start
     )
     assert casadi_v.ravel() == pytest.approx(numpy_v, abs=1e-12), (
-        "The CasADi voltage expression must equal simulate_2rc with the LUT read "
+        "The CasADi voltage expression must equal simulate_rc with the LUT read "
         "at each row's SOC and cell temperature.  A difference means the node "
         "lookup (interpolation weights or node order) or the model is wrong."
     )

@@ -1,4 +1,4 @@
-"""Fit an R0 + 2RC equivalent-circuit model to the HPPC pulses in fit.parquet."""
+"""Fit an R0 + n RC equivalent-circuit model to the HPPC pulses in fit.parquet."""
 
 from __future__ import annotations
 
@@ -12,29 +12,33 @@ from scipy.sparse import coo_matrix
 #: SOC nodes of a fitted LUT: 0 to 1 in 1 % steps.
 SOC_NODES = np.linspace(0.0, 1.0, 101)
 
-#: Temperature nodes of a fitted LUT, in degC: every 1 degC over the measured
-#: HPPC cell temperatures (-20.4 to 27.9 degC), rounded outward.
-TEMP_NODES_DEGC = np.arange(-21.0, 29.0)
+#: Temperature nodes of a fitted LUT, in degC: the 5 HPPC test temperatures.
+#: The data supports no more: inside a test the cell stays within a few degC,
+#: and the tests are 10-15 degC apart.  Each row still reads the LUT at its own
+#: measured cell temperature.  The cell runs 0.1-0.8 degC above the target, so
+#: a node value is the data moved to the target along the 1/T trend.
+TEMP_NODES_DEGC = np.array([-20.0, -10.0, 0.0, 10.0, 25.0])
 
-#: The fitted parameters, in the order the fit stores them.
-PARAMETERS = ("r0", "r1", "tau1", "r2", "tau2")
+#: The number of RC branches a model may have.
+N_RC_RANGE = (1, 4)
 
-#: Time-constant bounds, in s.  tau1 >= 0.2 s because pulse rows are 0.1 s
-#: apart.  tau1 <= 6 s and tau2 >= 18 s keep the fast and slow branches apart.
-#: tau2 <= 1200 s, the length of the rest: beyond it the data cannot separate
-#: R2 from tau2.
-_TAU1_RANGE_S = (0.2, 6.0)
-_TAU2_RANGE_S = (18.0, 1200.0)
+#: Default time-constant bounds, in s, one (low, high) per branch: 2RC.
+#: tau1 >= 0.2 s because pulse rows are 0.1 s apart.  tau1 <= 6 s and
+#: tau2 >= 18 s keep the fast and slow branches apart.  The last branch stays
+#: <= 1200 s, the length of the rest: beyond it the data cannot separate its
+#: R from its tau.
+TAU_RANGES_S = ((0.2, 6.0), (18.0, 1200.0))
 
-#: Lower bound on the leftover v2 at a pulse start, in V (the upper bound is 0).
-#: The largest measured leftover is ~13.5 mV (-20 degC).  Without both this and
-#: the tau2 cap, a huge negative v2 with a huge tau2 acts as a linear voltage
-#: drift through the rest, which the fit then uses.
-_V2_START_MIN_V = -0.05
+#: Lower bound on the leftover voltage of the slowest branch at a pulse start,
+#: in V (the upper bound is 0).  The largest measured leftover is ~13.5 mV
+#: (-20 degC).  Without both this and the 1200 s cap, a huge negative leftover
+#: with a huge tau acts as a linear voltage drift through the rest, which the
+#: fit then uses.
+_V_SLOW_START_MIN_V = -0.05
 
-#: Start values for the RC branches.  R0 starts from the voltage step at each
-#: pulse start.
-_START = {"r1": 0.01, "tau1": 2.0, "r2": 0.02, "tau2": 300.0}
+#: Start value of each branch R, in ohm.  Each tau starts at the geometric
+#: middle of its range.  R0 starts from the voltage step at each pulse start.
+_R_START_OHM = 0.01
 
 _KELVIN = 273.15
 
@@ -130,49 +134,52 @@ def ocv(curve: pl.DataFrame, soc: np.ndarray) -> np.ndarray:
     return v
 
 
-def simulate_2rc(
+def _check_n_rc(n_rc: int) -> None:
+    low, high = N_RC_RANGE
+    if not low <= n_rc <= high:
+        raise ValueError(f"n_rc must be {low} to {high}, not {n_rc}")
+
+
+def simulate_rc(
     time: np.ndarray,
     current: np.ndarray,
     ocv: np.ndarray,
     r0: np.ndarray,
-    r1: np.ndarray,
-    tau1: np.ndarray,
-    r2: np.ndarray,
-    tau2: np.ndarray,
-    v2_start: float = 0.0,
+    r: np.ndarray,
+    tau: np.ndarray,
+    v_slow_start: float = 0.0,
 ) -> np.ndarray:
-    """Terminal voltage of an R0 + 2RC model, one value per row.
+    """Terminal voltage of an R0 + n RC model, one value per row.
 
-    ``v = ocv + current * r0 + v1 + v2``, with discharge current negative.
-    Each RC branch follows ``dv/dt = -v / tau + current / C``, where
-    ``C = tau / r``.  The current of a row is held until the next row, so each
-    step uses the exact solution for a constant current:
+    ``v = ocv + current * r0 + v_1 + ... + v_n``, with discharge current
+    negative.  Each RC branch follows ``dv/dt = -v / tau + current / C``,
+    where ``C = tau / r``.  The current of a row is held until the next row,
+    so each step uses the exact solution for a constant current:
     ``v[n+1] = v[n] * exp(-dt / tau) + r * (1 - exp(-dt / tau)) * current[n]``.
     That handles the mixed 0.1 s / 1 s sampling and the zero-dt rows.
 
-    The parameters are per-row arrays or single values.  ``v1`` starts at 0
-    and ``v2`` at ``v2_start``: the slow-branch voltage left over from what
-    came before.
+    ``r0`` is a per-row array or a single value.  ``r`` and ``tau`` have one
+    row per branch, fastest first, each a per-row array or a single value.
+    Each branch starts at 0, except the last (slowest) one, which starts at
+    ``v_slow_start``: the voltage left over from what came before.
     """
     time = np.asarray(time, dtype=float)
     n = len(time)
-    current, ocv, r0, r1, tau1, r2, tau2 = (
-        np.broadcast_to(np.asarray(x, dtype=float), (n,))
-        for x in (current, ocv, r0, r1, tau1, r2, tau2)
+    current, ocv, r0 = (
+        np.broadcast_to(np.asarray(x, dtype=float), (n,)) for x in (current, ocv, r0)
     )
-    dt = np.diff(time)
-    decay1 = np.exp(-dt / tau1[:-1])
-    decay2 = np.exp(-dt / tau2[:-1])
-    step1 = r1[:-1] * (1 - decay1) * current[:-1]
-    step2 = r2[:-1] * (1 - decay2) * current[:-1]
+    r, tau = (np.asarray(x, dtype=float) for x in (r, tau))
+    n_rc = len(r)
+    _check_n_rc(n_rc)
+    r, tau = (np.broadcast_to(x.reshape(n_rc, -1), (n_rc, n)) for x in (r, tau))
+    decay = np.exp(-np.diff(time) / tau[:, :-1])
+    step = r[:, :-1] * (1 - decay) * current[:-1]
 
-    v1 = np.zeros(n)
-    v2 = np.zeros(n)
-    v2[0] = v2_start
+    v = np.zeros((n_rc, n))
+    v[-1, 0] = v_slow_start
     for k in range(n - 1):
-        v1[k + 1] = v1[k] * decay1[k] + step1[k]
-        v2[k + 1] = v2[k] * decay2[k] + step2[k]
-    return ocv + current * r0 + v1 + v2
+        v[:, k + 1] = v[:, k] * decay[:, k] + step[:, k]
+    return ocv + current * r0 + v.sum(axis=0)
 
 
 def _axis_position(
@@ -211,39 +218,47 @@ def _interpolate(
 
 @dataclass(frozen=True)
 class Lut:
-    """R0 + 2RC parameters on a grid of SOC x cell temperature, for one C-rate.
+    """R0 + n RC parameters on a grid of SOC x cell temperature, for one C-rate.
 
-    Each parameter array has shape ``(len(temp_degc), len(soc))``.
-    Resistances in ohm, time constants in s, capacitances in F.  Between nodes
-    the log values are linear in SOC and in 1/T (kelvin).
+    ``r0`` has shape ``(len(temp_degc), len(soc))``.  ``r`` and ``tau`` have
+    one such grid per branch, fastest first: shape ``(n_rc, len(temp_degc),
+    len(soc))``.  Resistances in ohm, time constants in s, capacitances in F.
+    Between nodes the log values are linear in SOC and in 1/T (kelvin).
     """
 
     c_rate: float
     temp_degc: np.ndarray
     soc: np.ndarray
     r0: np.ndarray
-    r1: np.ndarray
-    tau1: np.ndarray
-    r2: np.ndarray
-    tau2: np.ndarray
+    r: np.ndarray
+    tau: np.ndarray
+
+    def __post_init__(self) -> None:
+        _check_n_rc(len(self.r))
+        if len(self.tau) != len(self.r):
+            raise ValueError(f"{len(self.r)} r grids but {len(self.tau)} tau grids")
 
     @property
-    def c1(self) -> np.ndarray:
-        return self.tau1 / self.r1
+    def n_rc(self) -> int:
+        return len(self.r)
 
     @property
-    def c2(self) -> np.ndarray:
-        return self.tau2 / self.r2
+    def c(self) -> np.ndarray:
+        return self.tau / self.r
 
     def at(self, soc: np.ndarray, temp_degc: np.ndarray) -> dict[str, np.ndarray]:
-        """Each parameter at the given SOC and temperature values, row by row."""
+        """``r0``, ``r`` and ``tau`` at the given SOC and temperature values, row by row.
+
+        ``r`` and ``tau`` have one row per branch, as ``simulate_rc`` takes them.
+        """
         s_index, s_frac = _axis_position(self.soc, np.atleast_1d(soc))
         t_index, t_frac = _axis_position(
             _temp_axis(self.temp_degc), _temp_axis(np.atleast_1d(temp_degc))
         )
-        log_nodes = np.log([getattr(self, name) for name in PARAMETERS])
+        log_nodes = np.log(np.concatenate([self.r0[None], self.r, self.tau]))
         values = np.exp(_interpolate(log_nodes, s_index, s_frac, t_index, t_frac))
-        return dict(zip(PARAMETERS, values, strict=True))
+        n = self.n_rc
+        return {"r0": values[0], "r": values[1 : 1 + n], "tau": values[1 + n :]}
 
 
 @dataclass(frozen=True)
@@ -252,10 +267,11 @@ class FitDiagnostics:
 
     ``pulses`` has one row per fitted pulse: ``temp_degc`` (test setpoint),
     ``source_file``, ``pulse_id``, ``soc`` and ``cell_temp_degc`` (at pulse
-    start), ``v2_start_v`` (the fitted leftover voltage), ``rmse_pulse_mv``
-    and ``rmse_rest_mv``.  ``rows`` has every fitted row, with the measured
-    ``Voltage`` and the model's ``simulated`` voltage.  ``nodes_at_bound``
-    counts, per parameter, the nodes that ended on a bound.  ``status`` and
+    start), ``v_slow_start_v`` (the fitted leftover voltage of the slowest
+    branch), ``rmse_pulse_mv`` and ``rmse_rest_mv``.  ``rows`` has every
+    fitted row, with the measured ``Voltage`` and the model's ``simulated``
+    voltage.  ``nodes_at_bound`` counts, per parameter (``r0``, ``r1``, ...,
+    ``tau1``, ...), the nodes that ended on a bound.  ``status`` and
     ``iterations`` come from IPOPT.
     """
 
@@ -318,33 +334,39 @@ def _window(
     )
 
 
-def _window_voltage(window: _Window, log_nodes: list[ca.MX], v2_start: ca.MX) -> ca.MX:
+def _window_voltage(
+    window: _Window,
+    log_r0: ca.MX,
+    log_r: list[ca.MX],
+    log_tau: list[ca.MX],
+    v_slow_start: ca.MX,
+) -> ca.MX:
     """Model voltage of one window, as a CasADi expression.
 
-    ``log_nodes`` holds one node vector per parameter, in ``PARAMETERS``
-    order.  Each row's parameters are its bilinear interpolation of the log
-    nodes (SOC, and 1/T), then exp.  The model is the one of ``simulate_2rc``.
+    ``log_r0`` is the node vector of log R0; ``log_r`` and ``log_tau`` hold
+    one node vector per branch, fastest first.  Each row's parameters are its
+    bilinear interpolation of the log nodes (SOC, and 1/T), then exp.  The
+    model is the one of ``simulate_rc``.
     """
     w = window
-    r0, r1, tau1, r2, tau2 = (ca.exp(ca.mtimes(w.interpolation, x)) for x in log_nodes)
-    # Through the pulse, step row by row.  In the rest after it the current is
-    # 0, so each branch only decays: v[n] = v[e] * exp(-sum of dt / tau), with
-    # tau following the row temperature.
     e, n = w.rest_start, len(w.time)
-    v1, v2 = [ca.MX(0)], [v2_start]
-    for i in range(e):
-        dt = w.time[i + 1] - w.time[i]
-        d1, d2 = ca.exp(-dt / tau1[i]), ca.exp(-dt / tau2[i])
-        v1.append(v1[-1] * d1 + r1[i] * (1 - d1) * w.current[i])
-        v2.append(v2[-1] * d2 + r2[i] * (1 - d2) * w.current[i])
     dt_rest = ca.DM(np.diff(w.time[e:]))
-    decay1 = ca.vertcat(0, ca.cumsum(dt_rest / tau1[e : n - 1]))
-    decay2 = ca.vertcat(0, ca.cumsum(dt_rest / tau2[e : n - 1]))
-    v1 = ca.vertcat(*v1[:-1], v1[-1] * ca.exp(-decay1))
-    v2 = ca.vertcat(*v2[:-1], v2[-1] * ca.exp(-decay2))
-    # Row 0 is rested: V_pre = OCV + v2_start, so OCV = V_pre - v2_start.
-    ocv_rows = w.voltage[0] - v2_start + ca.DM(w.ocv_change)
-    return ocv_rows + ca.DM(w.current) * r0 + v1 + v2
+    starts = [ca.MX(0)] * (len(log_r) - 1) + [v_slow_start]
+    total = ca.DM(w.current) * ca.exp(ca.mtimes(w.interpolation, log_r0))
+    for log_r_k, log_tau_k, v_start in zip(log_r, log_tau, starts, strict=True):
+        r = ca.exp(ca.mtimes(w.interpolation, log_r_k))
+        tau = ca.exp(ca.mtimes(w.interpolation, log_tau_k))
+        # Through the pulse, step row by row.  In the rest after it the
+        # current is 0, so the branch only decays: v[n] = v[e] * exp(-sum of
+        # dt / tau), with tau following the row temperature.
+        v = [v_start]
+        for i in range(e):
+            d = ca.exp(-(w.time[i + 1] - w.time[i]) / tau[i])
+            v.append(v[-1] * d + r[i] * (1 - d) * w.current[i])
+        decay = ca.vertcat(0, ca.cumsum(dt_rest / tau[e : n - 1]))
+        total += ca.vertcat(*v[:-1], v[-1] * ca.exp(-decay))
+    # Row 0 is rested: V_pre = OCV + v_slow_start, so OCV = V_pre - v_slow_start.
+    return w.voltage[0] - v_slow_start + ca.DM(w.ocv_change) + total
 
 
 def fit_lut(
@@ -353,17 +375,24 @@ def fit_lut(
     c_rate: float,
     smoothing_soc: float,
     smoothing_temp: float,
+    n_rc: int = 2,
+    tau_ranges: tuple[tuple[float, float], ...] = TAU_RANGES_S,
     soc_nodes: np.ndarray = SOC_NODES,
     temp_nodes: np.ndarray = TEMP_NODES_DEGC,
 ) -> tuple[Lut, FitDiagnostics]:
-    """Fit an R0 + 2RC LUT (SOC x cell temperature) to the qualified pulses at one C-rate.
+    """Fit an R0 + n RC LUT (SOC x cell temperature) to the qualified pulses at one C-rate.
 
     One-stage fit, all temperatures together, solved with CasADi and IPOPT
     (exact derivatives).  The unknowns are the log parameters at every node,
-    plus one ``v2_start`` per pulse: the slow-branch voltage left over from
-    what came before (-50 mV to 0, since only discharges come before).  Each
-    row takes its parameters from its own ``soc`` and measured
-    ``Battery_Temp_degC``.
+    plus one ``v_slow_start`` per pulse: the voltage of the slowest branch
+    left over from what came before (-50 mV to 0, since only discharges come
+    before).  The faster branches start at 0: each pulse follows >= 20 min of
+    rest, and they decay within that.  Each row takes its parameters from its
+    own ``soc`` and measured ``Battery_Temp_degC``.
+
+    ``n_rc`` is the number of RC branches (1 to 4).  ``tau_ranges`` gives the
+    (low, high) bounds of each branch's tau in s, fastest first: one range
+    per branch, in order and without overlap, so the branches cannot swap.
 
     The cost is half the sum of squares of:
 
@@ -379,20 +408,37 @@ def fit_lut(
 
     ``curve`` is the OCV curve for ``ocv``, normally ``data.c20_ocv_curve()``.
     """
+    _check_n_rc(n_rc)
+    if len(tau_ranges) != n_rc:
+        raise ValueError(f"{len(tau_ranges)} tau ranges for {n_rc} RC branches")
+    bounds = np.asarray(tau_ranges, dtype=float)
+    if np.any(bounds[:, 0] <= 0) or np.any(bounds[:, 0] >= bounds[:, 1]):
+        raise ValueError(f"each tau range needs 0 < low < high: {tau_ranges}")
+    if np.any(bounds[1:, 0] < bounds[:-1, 1]):
+        raise ValueError(f"tau ranges must be in order, without overlap: {tau_ranges}")
+
     selected = labeled.filter((pl.col("c_rate") == c_rate) & pl.col("qualified"))
     frames = selected.partition_by(["source_file", "pulse_id"], maintain_order=True)
     if not frames:
         raise ValueError(f"no qualified {c_rate} C pulses")
     windows = [_window(frame, curve, soc_nodes, temp_nodes) for frame in frames]
-    n_p, n_t, n_s, n_w = len(PARAMETERS), len(temp_nodes), len(soc_nodes), len(windows)
+    # Parameter order in the unknowns: r0, r1 .. rn, tau1 .. taun.
+    names = [
+        "r0",
+        *(f"r{k + 1}" for k in range(n_rc)),
+        *(f"tau{k + 1}" for k in range(n_rc)),
+    ]
+    n_p, n_t, n_s, n_w = len(names), len(temp_nodes), len(soc_nodes), len(windows)
     n_node = n_t * n_s
     n_log = n_p * n_node
     shape = (n_p, n_t, n_s)
 
     x = ca.MX.sym("x", n_log + n_w)
     log_nodes = [x[p * n_node : (p + 1) * n_node] for p in range(n_p)]
+    log_r, log_tau = log_nodes[1 : 1 + n_rc], log_nodes[1 + n_rc :]
     simulated = [
-        _window_voltage(w, log_nodes, x[n_log + k]) for k, w in enumerate(windows)
+        _window_voltage(w, log_nodes[0], log_r, log_tau, x[n_log + k])
+        for k, w in enumerate(windows)
     ]
     residuals = [
         ca.DM(w.weight) * (v[1:] - ca.DM(w.voltage[1:]))
@@ -419,15 +465,15 @@ def fit_lut(
         residuals.append(np.sqrt(smoothing_temp) * ca.vec(second_t))
     cost = 0.5 * ca.sumsqr(ca.vertcat(*residuals))
 
-    lower = np.full(n_log + n_w, _V2_START_MIN_V)
+    lower = np.full(n_log + n_w, _V_SLOW_START_MIN_V)
     upper = np.zeros(n_log + n_w)
     lower[:n_log], upper[:n_log] = -np.inf, np.inf
     lower_nodes, upper_nodes = (
         lower[:n_log].reshape(shape),
         upper[:n_log].reshape(shape),
     )
-    lower_nodes[2], upper_nodes[2] = np.log(_TAU1_RANGE_S)
-    lower_nodes[4], upper_nodes[4] = np.log(_TAU2_RANGE_S)
+    for k, (low, high) in enumerate(np.log(bounds)):
+        lower_nodes[1 + n_rc + k], upper_nodes[1 + n_rc + k] = low, high
 
     # R0 starts from the voltage step at each pulse start, divided by the
     # current of that first pulse row (at 0.5 C the current is still rising):
@@ -460,7 +506,8 @@ def fit_lut(
     x0 = np.concatenate(
         [
             log_r0.ravel(),
-            *(np.full(n_node, np.log(_START[name])) for name in PARAMETERS[1:]),
+            np.full(n_rc * n_node, np.log(_R_START_OHM)),
+            *(np.full(n_node, np.log(bounds[k]).mean()) for k in range(n_rc)),
             np.full(n_w, -1e-4),
         ]
     )
@@ -479,19 +526,21 @@ def fit_lut(
     solution = np.array(solver(x0=x0, lbx=lower, ubx=upper)["x"]).ravel()
     stats = solver.stats()
 
-    log_values = solution[:n_log].reshape(shape)
+    values = np.exp(solution[:n_log].reshape(shape))
     lut = Lut(
         c_rate,
         np.asarray(temp_nodes, float),
         np.asarray(soc_nodes, float),
-        *np.exp(log_values),
+        r0=values[0],
+        r=values[1 : 1 + n_rc],
+        tau=values[1 + n_rc :],
     )
     voltages = ca.Function("voltages", [x], simulated)(solution)
     if n_w == 1:
         voltages = [voltages]
 
     pulses, rows = [], []
-    for w, v2, v in zip(windows, solution[n_log:], voltages, strict=True):
+    for w, v_slow, v in zip(windows, solution[n_log:], voltages, strict=True):
         model = np.array(v).ravel()
         error_mv = 1000 * (model - w.voltage)[1:]
         on = w.frame["on"].to_numpy()[1:]
@@ -502,7 +551,7 @@ def fit_lut(
                 "pulse_id": w.frame["pulse_id"][0],
                 "soc": w.frame["soc"][0],
                 "cell_temp_degc": w.frame["Battery_Temp_degC"][0],
-                "v2_start_v": v2,
+                "v_slow_start_v": v_slow,
                 "rmse_pulse_mv": float(np.sqrt(np.mean(error_mv[on] ** 2))),
                 "rmse_rest_mv": float(np.sqrt(np.mean(error_mv[~on] ** 2))),
             }
@@ -521,7 +570,7 @@ def fit_lut(
         rows=pl.concat(rows),
         nodes_at_bound=dict(
             zip(
-                PARAMETERS,
+                names,
                 at_bound[:n_log].reshape(shape).sum(axis=(1, 2)).tolist(),
                 strict=True,
             )
