@@ -20,7 +20,7 @@ SOC_NODES = np.linspace(0.0, 1.0, 101)
 TEMP_NODES_DEGC = np.array([-20.0, -10.0, 0.0, 10.0, 25.0])
 
 #: The number of RC branches a model may have.
-N_RC_RANGE = (1, 4)
+N_RC_RANGE = (1, 3)
 
 #: Default time-constant bounds, in s, one (low, high) per branch: 2RC.
 #: tau1 >= 0.2 s because pulse rows are 0.1 s apart.  tau1 <= 6 s and
@@ -390,7 +390,7 @@ def fit_lut(
     rest, and they decay within that.  Each row takes its parameters from its
     own ``soc`` and measured ``Battery_Temp_degC``.
 
-    ``n_rc`` is the number of RC branches (1 to 4).  ``tau_ranges`` gives the
+    ``n_rc`` is the number of RC branches (1 to 3).  ``tau_ranges`` gives the
     (low, high) bounds of each branch's tau in s, fastest first: one range
     per branch, in order and without overlap, so the branches cannot swap.
 
