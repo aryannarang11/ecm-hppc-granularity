@@ -23,15 +23,16 @@ TEMP_NODES_DEGC = np.array([-20.0, -10.0, 0.0, 10.0, 25.0])
 N_RC_RANGE = (1, 3)
 
 #: Default time-constant bounds, in s, one (low, high) per branch: 2RC.
-#: tau1 >= 0.2 s because pulse rows are 0.1 s apart.  tau1 <= 6 s and
-#: tau2 >= 18 s keep the fast and slow branches apart.  The last branch stays
-#: <= 1200 s, the length of the rest: beyond it the data cannot separate its
-#: R from its tau.
-TAU_RANGES_S = ((0.2, 6.0), (18.0, 1200.0))
+#: tau1 >= 0.1 s, the pulse row spacing.  tau1 <= 3 s and tau2 >= 9 s keep
+#: the fast and slow branches apart.  The last branch needs a cap: much
+#: beyond the 1200 s rest the data cannot separate its R from its tau.  At
+#: 1 C no pulse comes near any bound except the 0.1 s floor (one pulse); the
+#: earlier (0.2, 6) / (18, 1200) held 16 pulses on the floors (2026-11-03).
+TAU_RANGES_S = ((0.1, 3.0), (9.0, 1800.0))
 
 #: Lower bound on the leftover voltage of the slowest branch at a pulse start,
 #: in V (the upper bound is 0).  The largest measured leftover is ~13.5 mV
-#: (-20 degC).  Without both this and the 1200 s cap, a huge negative leftover
+#: (-20 degC).  Without both this and the cap on tau, a huge negative leftover
 #: with a huge tau acts as a linear voltage drift through the rest, which the
 #: fit then uses.
 _V_SLOW_START_MIN_V = -0.05

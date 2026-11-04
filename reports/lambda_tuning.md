@@ -51,6 +51,9 @@ data only. The drive cycles stay untouched for the validation.
   test prediction at a new temperature, which the study does not need (the
   drive cycles run at the 5 test temperatures).
 - Both λ values were chosen at 1 C and are used for all C-rates.
+- The CV ran with the earlier τ bounds (τ1 0.2–6 s, τ2 18–1200 s). The
+  bounds were then widened to 0.1–3 s and 9–1800 s; at 1 C this changed the
+  fit error by less than 1 mV, so the CV was not repeated.
 
 **Reproduce.** The fold results go to `data/cv/` (not in git). One fit peaks
 at about 6 GB of memory, so the script runs the fits one at a time, each in
