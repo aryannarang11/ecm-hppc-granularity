@@ -2,8 +2,9 @@
 
 Reads data/cv/*.pkl from scripts/lambda_cv.py.  Score = sqrt(mean over the
 removed pulses of (MSE_pulse + MSE_rest) / 2): each pulse counts once, and its
-pulse and rest count equally, as in the fit cost.  A lambda value is shown
-only when all its folds are done.
+pulse and rest count equally, as in the fit cost.  The SOC folds and the
+temperature folds are scored apart.  A lambda value is shown only when all
+its folds are done.
 """
 
 import pickle
@@ -14,8 +15,8 @@ import polars as pl
 from matplotlib.ticker import FixedLocator, NullFormatter, NullLocator, ScalarFormatter
 
 ROOT = Path(__file__).resolve().parents[1]
-CHOSEN_SOC, CHOSEN_T = 3e-2, 1e-6
-N_REMOVED = 46  # inner 1 C pulses, all 4 folds
+CHOSEN_SOC, CHOSEN_T = 3e-2, 1e-4
+N_FOLDS = {"soc": 4, "temp": 3}
 INK, MUTED, GRID, SERIES = "#0b0b0b", "#52514e", "#e4e3df", "#2a78d6"
 
 
@@ -28,6 +29,10 @@ def load() -> pl.DataFrame:
             run["held"].with_columns(
                 pl.lit(run["lambda_soc"]).alias("lambda_soc"),
                 pl.lit(run["lambda_t"]).alias("lambda_t"),
+                pl.lit(str(run["fold"])).alias("fold"),
+                pl.lit("temp" if str(run["fold"]).startswith("T") else "soc").alias(
+                    "kind"
+                ),
             )
         )
     return pl.concat(held).with_columns(
@@ -36,16 +41,18 @@ def load() -> pl.DataFrame:
 
 
 def scores(held: pl.DataFrame, by: str) -> pl.DataFrame:
+    """One row per lambda value of one kind of fold, when all its folds are done."""
     return (
         held.group_by(by)
         .agg(
             pl.len().alias("pulses"),
+            pl.col("fold").n_unique().alias("folds"),
             pl.col("mse").mean().sqrt().alias("score_mv"),
             pl.col("mse_pulse").mean().sqrt().alias("pulse_mv"),
             pl.col("mse_rest").mean().sqrt().alias("rest_mv"),
             pl.col("mse").sqrt().max().alias("worst_mv"),
         )
-        .filter(pl.col("pulses") == N_REMOVED)
+        .filter(pl.col("folds") == N_FOLDS[held["kind"][0]])
         .sort(by)
     )
 
@@ -60,8 +67,9 @@ def by_temperature(held: pl.DataFrame, by: str) -> pl.DataFrame:
 
 
 def plot(panels: list[tuple[pl.DataFrame, str, float, str, str]], out: Path) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4), sharey=True)
-    for ax, (s, col, chosen, name, fixed) in zip(axes, panels, strict=True):
+    fig, axes = plt.subplots(1, len(panels), figsize=(5 * len(panels), 4), sharey=True)
+    values = pl.concat([s.select("score_mv") for s, *_ in panels])["score_mv"]
+    for ax, (s, col, chosen, name, title) in zip(axes, panels, strict=True):
         ax.plot(
             s[col],
             s["score_mv"],
@@ -89,13 +97,15 @@ def plot(panels: list[tuple[pl.DataFrame, str, float, str, str]], out: Path) -> 
             )
         ax.set_xscale("log")
         ax.set_yscale("log")
-        ax.yaxis.set_major_locator(FixedLocator([5, 7, 10, 20, 30, 50, 70]))
+        ax.yaxis.set_major_locator(
+            FixedLocator([2, 3, 5, 7, 10, 20, 30, 50, 70, 100, 200, 300])
+        )
         ax.yaxis.set_major_formatter(ScalarFormatter())
         ax.yaxis.set_minor_locator(NullLocator())
         ax.yaxis.set_minor_formatter(NullFormatter())
-        ax.set_ylim(5, 90)
+        ax.set_ylim(values.min() / 1.3, values.max() * 1.3)
         ax.set_xlabel(name, color=INK)
-        ax.set_title(f"Score vs {name}  ({fixed})", color=INK, fontsize=11, loc="left")
+        ax.set_title(title, color=INK, fontsize=11, loc="left")
         ax.grid(True, color=GRID, lw=0.8)
         ax.set_axisbelow(True)
         for side in ("top", "right"):
@@ -105,7 +115,7 @@ def plot(panels: list[tuple[pl.DataFrame, str, float, str, str]], out: Path) -> 
         ax.tick_params(colors=MUTED)
     axes[0].set_ylabel("Score on removed pulses (mV, log)", color=INK)
     fig.suptitle(
-        f"1 C, 4-fold CV over inner SOC levels, {N_REMOVED} removed pulses",
+        "1 C cross-validation: score on the removed pulses",
         x=0.01,
         ha="left",
         color=MUTED,
@@ -118,13 +128,15 @@ def plot(panels: list[tuple[pl.DataFrame, str, float, str, str]], out: Path) -> 
 
 def main() -> None:
     held = load()
-    soc = held.filter(pl.col("lambda_t") == CHOSEN_T)
-    temp = held.filter(pl.col("lambda_soc") == CHOSEN_SOC)
+    soc = held.filter((pl.col("kind") == "soc") & (pl.col("lambda_t") == CHOSEN_T))
+    temp = held.filter(
+        (pl.col("kind") == "temp") & (pl.col("lambda_soc") == CHOSEN_SOC)
+    )
     pl.Config.set_tbl_rows(50)
     pl.Config.set_fmt_float("full")
     for name, part, by in (
-        ("lambda_SOC", soc, "lambda_soc"),
-        ("lambda_T", temp, "lambda_t"),
+        (f"lambda_SOC, SOC folds, lambda_T {CHOSEN_T:g}", soc, "lambda_soc"),
+        (f"lambda_T, temperature folds, lambda_SOC {CHOSEN_SOC:g}", temp, "lambda_t"),
     ):
         print(
             f"{name}:",
@@ -143,14 +155,14 @@ def main() -> None:
                 "lambda_soc",
                 CHOSEN_SOC,
                 r"$\lambda_{SOC}$",
-                r"$\lambda_T = 10^{-6}$",
+                f"SOC folds, $\\lambda_T$ = {CHOSEN_T:g}",
             ),
             (
                 scores(temp, "lambda_t"),
                 "lambda_t",
                 CHOSEN_T,
                 r"$\lambda_T$",
-                r"$\lambda_{SOC} = 3\times10^{-2}$",
+                f"temperature folds, $\\lambda_{{SOC}}$ = {CHOSEN_SOC:g}",
             ),
         ],
         ROOT / "reports" / "figures" / "lambda_cv.png",

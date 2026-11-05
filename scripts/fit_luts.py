@@ -14,7 +14,7 @@ from pathlib import Path
 
 from battery_sandbox import data, fit_ecm
 
-LAMBDA_SOC, LAMBDA_T = 3e-2, 1e-6
+LAMBDA_SOC, LAMBDA_T = 3e-2, 1e-4
 OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "luts"
 
 

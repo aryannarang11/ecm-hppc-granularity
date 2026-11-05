@@ -3,13 +3,18 @@
 Usage: python scripts/lambda_cv.py                          (the full grid)
        python scripts/lambda_cv.py LAMBDA_SOC LAMBDA_T FOLD  (one fit)
 
-One fit removes the inner SOC levels of fold FOLD (0-3) from the fit, fits the LUT
-with the other pulses, then scores the removed pulses with the fitted LUT.
-The inner levels of a test are its levels between the highest and the lowest
-SOC, numbered i = 1, 2, ... by falling SOC; fold f removes those with
-(i - 1) % 4 == f, in all tests at the same time.  Each removed pulse gets its
-own leftover voltage (a cell state, not a LUT value): weighted least squares
-with the LUT fixed, clipped to the fit's bounds.
+One fit removes the 1 C pulses of fold FOLD from the fit, fits the LUT with
+the other pulses, then scores the removed pulses with the fitted LUT.
+
+* SOC folds, FOLD 0 to 3: the inner levels of a test are its levels between
+  the highest and the lowest SOC, numbered i = 1, 2, ... by falling SOC; fold
+  f removes those with (i - 1) % 4 == f, in all tests at the same time.
+* Temperature folds, FOLD T-10, T0 or T10: remove the whole test at that
+  temperature (an inner test, so the LUT interpolates between two tests).
+
+Each removed pulse gets its own leftover voltage (a cell state, not a LUT
+value): weighted least squares with the LUT fixed, clipped to the fit's
+bounds.
 
 Writes data/cv/soc{LAMBDA_SOC}_t{LAMBDA_T}_f{FOLD}.pkl, with a .log beside
 it.  The grid runs each fit in its own process, one at a time: one fit peaks
@@ -29,22 +34,25 @@ import polars as pl
 from battery_sandbox import data, fit_ecm
 
 C_RATE = 1.0
-N_FOLDS = 4
+SOC_FOLDS = ("0", "1", "2", "3")
+TEMP_FOLDS = ("T-10", "T0", "T10")
 OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "cv"
 
-#: (lambda_SOC, lambda_T) pairs: lambda_SOC with lambda_T at 1e-6, then
-#: lambda_T at the chosen lambda_SOC (3e-2).
-GRID = [(s, 1e-6) for s in (1e-5, 1e-4, 1e-3, 1e-2, 3e-2, 1e-1, 3e-1, 1.0)] + [
-    (3e-2, t) for t in (1e-7, 1e-5, 1e-4, 1e-3)
-]
+#: (lambda_SOC, lambda_T, fold): lambda_T on the temperature folds at
+#: lambda_SOC 3e-2, then lambda_SOC on the SOC folds at the chosen lambda_T
+#: (1e-4).  An earlier, wider lambda_SOC search used the earlier tau bounds;
+#: its results are in data/cv/old_tau_bounds/ (see reports/lambda_tuning.md).
+GRID = [
+    (3e-2, t, f) for t in (1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1) for f in TEMP_FOLDS
+] + [(s, 1e-4, f) for s in (1e-2, 3e-2, 1e-1) for f in SOC_FOLDS]
 
 
-def result_path(lambda_soc: float, lambda_t: float, fold: int) -> Path:
+def result_path(lambda_soc: float, lambda_t: float, fold: str) -> Path:
     return OUT_DIR / f"soc{lambda_soc:.0e}_t{lambda_t:.0e}_f{fold}.pkl"
 
 
 def folds(labeled: pl.DataFrame) -> pl.DataFrame:
-    """One row per qualified pulse at C_RATE, with its ``fold`` (null: always fitted)."""
+    """One row per qualified pulse at C_RATE, with its SOC ``fold`` (null: always fitted)."""
     return (
         labeled.filter((pl.col("c_rate") == C_RATE) & pl.col("qualified"))
         .group_by("temp_degc", "source_file", "pulse_id")
@@ -56,7 +64,7 @@ def folds(labeled: pl.DataFrame) -> pl.DataFrame:
         )
         .with_columns(
             pl.when((pl.col("i") > 0) & (pl.col("i") < pl.col("n") - 1))
-            .then((pl.col("i") - 1) % N_FOLDS)
+            .then((pl.col("i") - 1) % len(SOC_FOLDS))
             .alias("fold")
         )
     )
@@ -92,13 +100,16 @@ def score(
     }
 
 
-def fit_fold(lambda_soc: float, lambda_t: float, fold: int) -> None:
+def fit_fold(lambda_soc: float, lambda_t: float, fold: str) -> None:
     labeled = fit_ecm.label_pulses(
         data.load_fit(), capacity_ah=data.load_manifest()["capacity_ah"][0]
     )
     curve = data.c20_ocv_curve()
     pulses = folds(labeled)
-    removed = pulses.filter(pl.col("fold") == fold)
+    if fold in TEMP_FOLDS:
+        removed = pulses.filter(pl.col("temp_degc") == int(fold[1:]))
+    else:
+        removed = pulses.filter(pl.col("fold") == int(fold))
     key = pl.struct("source_file", "pulse_id")
     is_removed = key.is_in(
         removed.select("source_file", "pulse_id").to_struct().implode()
@@ -145,6 +156,7 @@ def fit_fold(lambda_soc: float, lambda_t: float, fold: int) -> None:
                 "lambda_soc": lambda_soc,
                 "lambda_t": lambda_t,
                 "fold": fold,
+                "tau_ranges": fit_ecm.TAU_RANGES_S,
                 "lut": lut,
                 "fit_pulses": diag.pulses,
                 "held": held,
@@ -164,26 +176,25 @@ def fit_fold(lambda_soc: float, lambda_t: float, fold: int) -> None:
 
 def run_grid() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for lambda_soc, lambda_t in GRID:
-        for fold in range(N_FOLDS):
-            out = result_path(lambda_soc, lambda_t, fold)
-            if out.exists():
-                continue
-            args = [str(x) for x in (lambda_soc, lambda_t, fold)]
-            with open(out.with_suffix(".log"), "w") as log:
-                done = subprocess.run(
-                    [sys.executable, __file__, *args],
-                    stdout=log,
-                    stderr=log,
-                    check=False,
-                )
-            last = out.with_suffix(".log").read_text().strip().splitlines()[-1:]
-            status = "" if done.returncode == 0 else "FAILED: "
-            print(status + (last[0] if last else out.stem), flush=True)
+    for lambda_soc, lambda_t, fold in GRID:
+        out = result_path(lambda_soc, lambda_t, fold)
+        if out.exists():
+            continue
+        args = [str(x) for x in (lambda_soc, lambda_t, fold)]
+        with open(out.with_suffix(".log"), "w") as log:
+            done = subprocess.run(
+                [sys.executable, __file__, *args],
+                stdout=log,
+                stderr=log,
+                check=False,
+            )
+        last = out.with_suffix(".log").read_text().strip().splitlines()[-1:]
+        status = "" if done.returncode == 0 else "FAILED: "
+        print(status + (last[0] if last else out.stem), flush=True)
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 4:
-        fit_fold(float(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3]))
+        fit_fold(float(sys.argv[1]), float(sys.argv[2]), sys.argv[3])
     else:
         run_grid()
