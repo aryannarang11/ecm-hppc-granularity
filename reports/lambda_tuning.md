@@ -1,63 +1,62 @@
 ## Choice of the smoothing weights λ_SOC and λ_T
 
-The LUT has a node at every 1 % of SOC, but the HPPC pulses are 5–10 % SOC
-apart. A penalty on the bend of each log parameter sets the LUT between the
-pulses: λ_SOC along SOC, λ_T along 1/T. The study samples the LUT between the
-pulse levels, so λ must give the best voltage there. We chose λ with the HPPC
-data only. The drive cycles stay untouched for the validation.
+**The problem.** The HPPC pulses are 5–10 % SOC apart, and each test covers
+only a few °C. Between these points the LUT has no data. A penalty on bends
+fills these gaps: λ_SOC along SOC, λ_T along temperature. If a weight is too
+small, the LUT makes large errors between the data. If it is too large, the
+LUT moves away from the data.
 
-**Method: 4-fold cross-validation over SOC levels (1 C).**
+**The method.** For each weight, we removed some 1 C pulses, fitted the LUT
+with the rest, and measured the voltage error on the removed pulses. A good
+weight gives a small error. We used the HPPC data only.
 
-- 56 qualified 1 C pulses: 9, 10, 11, 12 and 14 at −20, −10, 0, 10 and 25 °C.
-- The highest and lowest SOC level of each test always stay in the fit, so
-  the test measures interpolation, not extrapolation. That leaves 46 inner
-  pulses.
-- Fold f (0–3) removes inner level i when (i − 1) mod 4 = f, in all tests
-  at the same time. Two neighbouring levels are never removed together, and
-  each inner pulse is removed exactly once.
-- For each λ and fold: fit the LUT without the removed pulses, then calculate
-  the voltage of each removed pulse with the LUT fixed. The leftover voltage
-  at pulse start is a cell state, not a LUT value, so it is fitted for each
-  removed pulse (−50 mV to 0, as in the fit).
-- Score = √(mean over the 46 removed pulses of (MSE_pulse + MSE_rest) / 2).
-  Each pulse counts once, and its pulse and rest count equally, as in the fit
-  cost.
-- λ_SOC first (λ_T = 1e-6), then λ_T at the chosen λ_SOC. 48 fits in total,
-  each 2 min.
+- **λ_SOC:** we removed SOC levels between the highest and lowest level of
+  each test.
+- **λ_T:** we removed one whole test (−10, 0 or 10 °C). This matters because
+  the cell heats itself in the drive cycles: at the −20 °C test, it is near
+  −10 °C about half of the time, where the LUT has no data.
 
 ![Score vs λ](figures/lambda_cv.png)
 
-**Results.**
+**Result.** With 5 % SOC nodes:
 
-| λ_SOC | 1e-5 | 1e-4 | 1e-3 | 1e-2 | **3e-2** | 1e-1 | 3e-1 | 1 |
-|---|---|---|---|---|---|---|---|---|
-| Score (mV) | 73.7 | 54.5 | 29.3 | 8.2 | **6.9** | 7.9 | 8.6 | 9.4 |
-| Worst pulse (mV) | 259 | 244 | 171 | 35 | **20** | 22 | 24 | 26 |
+| λ_SOC | 1e-5 | 3e-5 | 1e-4 | **3e-4** | 1e-3 | 3e-3 | 1e-2 | 3e-2 | 1e-1 |
+|---|---|---|---|---|---|---|---|---|---|
+| Error between SOC levels (mV) | 41 | 20 | 9.1 | **8.1** | 8.6 | 8.8 | 9.3 | 10 | 13 |
 
-| λ_T | 1e-7 | **1e-6** | 1e-5 | 1e-4 | 1e-3 |
-|---|---|---|---|---|---|
-| Score (mV) | 7.1 | **6.9** | 7.2 | 8.7 | 9.5 |
+| λ_T | 5e-6 | 5e-5 | **5e-4** | 5e-3 | 5e-2 | 5e-1 | 5 |
+|---|---|---|---|---|---|---|---|
+| Error between temperatures (mV) | 33 | 12 | **11** | 11 | 12 | 13 | 13 |
 
-- **λ_SOC = 3e-2.** With a weak penalty the LUT dips between the fitted
-  levels. The penalty is on the bend, not the slope, so each level keeps its
-  own slope, and the two slopes meet in a dip. Example: at −20 °C, SOC 0.95
-  (removed), λ_SOC = 1e-3 gave R0 = 70 mΩ, but 93 and 95 mΩ at the fitted
-  neighbours. Too strong a penalty pulls the LUT away from the data, and the
-  error rises slowly. Near the minimum the score changes less than 1.3 mV
-  from 1e-2 to 1e-1.
-- **λ_T = 1e-6.** The score is flat from 1e-7 to 1e-5. This is a weak test of
-  λ_T: the folds remove the same levels in all tests, so λ_T is tested only
-  through its effect on the SOC fill. Removing a whole temperature would
-  test prediction at a new temperature, which the study does not need (the
-  drive cycles run at the 5 test temperatures).
-- Both λ values were chosen at 1 C and are used for all C-rates.
-- The CV ran with the earlier τ bounds (τ1 0.2–6 s, τ2 18–1200 s). The
-  bounds were then widened to 0.1–3 s and 9–1800 s; at 1 C this changed the
-  fit error by less than 1 mV, so the CV was not repeated.
+With a small weight, the LUT continues the local slope of each data point
+too far, and it overshoots between them. Up to the best value, a larger
+weight removes this. Above it, the error rises slowly. For λ_T it stops at
+about 13 mV: a very large λ_T makes the LUT a straight line in 1/T between
+the tests, and that line has a limited error.
 
-**Reproduce.** The fold results go to `data/cv/` (not in git). One fit peaks
-at about 6 GB of memory, so the script runs the fits one at a time, each in
-its own process (about 2 min each). It skips the fits that are already done.
+**Choice: λ_SOC = 3e-4 and λ_T = 5e-4.** The λ_SOC search used λ_T = 5e-4,
+and the λ_T search then found the same value. So the pair is stable.
+
+**SOC node step.** The LUT has a node every 5 % SOC. We also tried 1 % and
+2 % nodes, each with its own best λ_SOC:
+
+| Node step | 1 % | 2 % | 5 % |
+|---|---|---|---|
+| Best λ_SOC | 3e-2 | 3e-3 | 3e-4 |
+| Error between SOC levels (mV) | 8.4 | 8.2 | 8.1 |
+
+The error is the same, and the fits take the same time (about 2 min). We
+chose 5 % because it is close to a real BMS table. A larger node step needs
+a smaller λ_SOC: the same weight acts about step³ times more strongly.
+
+**Limits.**
+
+- The weights were chosen at 1 C only, and are used for all C-rates.
+- The temperature test bridges 20 °C, but the drive cycles need only 10 °C.
+  So their error between temperatures should be smaller than 11 mV.
+
+**Reproduce.** Results go to `data/cv/` (not in git). Each fit takes about
+2 min and 6 GB of memory, so the fits run one at a time.
 
 ```bash
 uv run python scripts/lambda_cv.py

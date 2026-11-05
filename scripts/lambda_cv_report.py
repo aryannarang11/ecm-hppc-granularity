@@ -3,7 +3,7 @@
 Reads data/cv/*.pkl from scripts/lambda_cv.py.  Score = sqrt(mean over the
 removed pulses of (MSE_pulse + MSE_rest) / 2): each pulse counts once, and its
 pulse and rest count equally, as in the fit cost.  The SOC folds and the
-temperature folds are scored apart.  A lambda value is shown only when all
+temperature folds are scored apart.  Only the chosen SOC node step is shown.  A lambda value is shown only when all
 its folds are done.
 """
 
@@ -15,7 +15,7 @@ import polars as pl
 from matplotlib.ticker import FixedLocator, NullFormatter, NullLocator, ScalarFormatter
 
 ROOT = Path(__file__).resolve().parents[1]
-CHOSEN_SOC, CHOSEN_T = 3e-2, 1e-4
+CHOSEN_SOC, CHOSEN_T, CHOSEN_STEP = 3e-4, 5e-4, 5
 N_FOLDS = {"soc": 4, "temp": 3}
 INK, MUTED, GRID, SERIES = "#0b0b0b", "#52514e", "#e4e3df", "#2a78d6"
 
@@ -30,6 +30,7 @@ def load() -> pl.DataFrame:
                 pl.lit(run["lambda_soc"]).alias("lambda_soc"),
                 pl.lit(run["lambda_t"]).alias("lambda_t"),
                 pl.lit(str(run["fold"])).alias("fold"),
+                pl.lit(run.get("soc_step", 1)).alias("soc_step"),
                 pl.lit("temp" if str(run["fold"]).startswith("T") else "soc").alias(
                     "kind"
                 ),
@@ -115,7 +116,7 @@ def plot(panels: list[tuple[pl.DataFrame, str, float, str, str]], out: Path) -> 
         ax.tick_params(colors=MUTED)
     axes[0].set_ylabel("Score on removed pulses (mV, log)", color=INK)
     fig.suptitle(
-        "1 C cross-validation: score on the removed pulses",
+        f"1 C cross-validation, {CHOSEN_STEP} % SOC nodes: score on the removed pulses",
         x=0.01,
         ha="left",
         color=MUTED,
@@ -127,7 +128,7 @@ def plot(panels: list[tuple[pl.DataFrame, str, float, str, str]], out: Path) -> 
 
 
 def main() -> None:
-    held = load()
+    held = load().filter(pl.col("soc_step") == CHOSEN_STEP)
     soc = held.filter((pl.col("kind") == "soc") & (pl.col("lambda_t") == CHOSEN_T))
     temp = held.filter(
         (pl.col("kind") == "temp") & (pl.col("lambda_soc") == CHOSEN_SOC)
