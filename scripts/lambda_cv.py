@@ -1,14 +1,16 @@
 """The lambda cross-validation at 1 C.
 
-Usage: python scripts/lambda_cv.py                                   (the grid)
-       python scripts/lambda_cv.py LAMBDA_SOC LAMBDA_T FOLD SOC_STEP  (one fit)
+Usage: python scripts/lambda_cv.py                                             (the grid)
+       python scripts/lambda_cv.py LAMBDA_SOC LAMBDA_T FOLD SOC_STEP TEST_STEP  (one fit)
 
 SOC_STEP is the LUT's SOC node step in percent (1 = nodes every 1 %).
+TEST_STEP is the HPPC test step in percent: only the 1 C levels on that
+step are used (5 = all levels, as tested; 10; 20).
 
 One fit removes the 1 C pulses of fold FOLD from the fit, fits the LUT with
 the other pulses, then scores the removed pulses with the fitted LUT.
 
-* SOC folds, FOLD 0 to 3: the inner levels of a test are its levels between
+* SOC folds, FOLD 0 to 3: the inner levels of a test are its used levels between
   the highest and the lowest SOC, numbered i = 1, 2, ... by falling SOC; fold
   f removes those with (i - 1) % 4 == f, in all tests at the same time.
 * Temperature folds, FOLD T-10, T0 or T10: remove the whole test at that
@@ -19,7 +21,8 @@ value): weighted least squares with the LUT fixed, clipped to the fit's
 bounds.
 
 Writes data/cv/soc{LAMBDA_SOC}_t{LAMBDA_T}_f{FOLD}.pkl (with _n{SOC_STEP}
-added when the step is not 1 %), and a .log beside it.  The grid runs each fit in its own process, one at a time: one fit peaks
+added when the node step is not 1 %, and _s{TEST_STEP} when the test step is
+not 5 %), and a .log beside it.  The grid runs each fit in its own process, one at a time: one fit peaks
 at about 6 GB, and a process gives all of it back when it ends.  Fits that
 already have a result are skipped.  About 2 min per fit.
 """
@@ -39,6 +42,10 @@ C_RATE = 1.0
 SOC_FOLDS = ("0", "1", "2", "3")
 TEMP_FOLDS = ("T-10", "T0", "T10")
 OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "cv"
+#: The protocol SOC levels of the 1 C pulses, in test order.  The measured
+#: SOC moves away from them (0.079 for 0.05), so a pulse gets its level from
+#: its place in the test, not from its SOC.
+TEST_LEVELS = (1.0, 0.95, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05)
 
 #: (lambda_SOC, lambda_T, fold, SOC node step in %): lambda_T on the
 #: temperature folds at lambda_SOC 3e-2, then lambda_SOC on the SOC folds at
@@ -48,9 +55,12 @@ OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "cv"
 #: nodes), and lambda_T about step times more weakly (it is summed over the
 #: SOC nodes), so lambda_T is scaled by the step.  An earlier, wider
 #: lambda_SOC search used the earlier tau bounds; its results are in
-#: data/cv/old_tau_bounds/ (see reports/lambda_tuning.md).
-GRID = (
-    [
+#: data/cv/old_tau_bounds/ (see reports/lambda_tuning.md).  Then the 10 %
+#: and 20 % test steps at 5 % nodes and the chosen lambda_T.  At 20 % a test
+#: has at most 3 inner levels, so fold 3 is empty.
+GRID = [
+    (*run, 5)
+    for run in [
         (3e-2, t, f, 1)
         for t in (1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1)
         for f in TEMP_FOLDS
@@ -67,21 +77,36 @@ GRID = (
         for t in (5e-6, 5e-5, 5e-4, 5e-3, 5e-2, 5e-1, 5e0)
         for f in TEMP_FOLDS
     ]
-)
+] + [
+    (s, 5e-4, f, 5, test_step)
+    for test_step in (10, 20)
+    for s in (1e-5, 3e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1)
+    for f in SOC_FOLDS[: 3 if test_step == 20 else 4]
+]
 
 
-def result_path(lambda_soc: float, lambda_t: float, fold: str, soc_step: int) -> Path:
+def result_path(
+    lambda_soc: float, lambda_t: float, fold: str, soc_step: int, test_step: int
+) -> Path:
     step = "" if soc_step == 1 else f"_n{soc_step}"
+    step += "" if test_step == 5 else f"_s{test_step}"
     return OUT_DIR / f"soc{lambda_soc:.0e}_t{lambda_t:.0e}_f{fold}{step}.pkl"
 
 
-def folds(labeled: pl.DataFrame) -> pl.DataFrame:
-    """One row per qualified pulse at C_RATE, with its SOC ``fold`` (null: always fitted)."""
+def folds(labeled: pl.DataFrame, test_step: int) -> pl.DataFrame:
+    """One row per used pulse at C_RATE, with its SOC ``fold`` (null: always fitted)."""
     return (
         labeled.filter((pl.col("c_rate") == C_RATE) & pl.col("qualified"))
         .group_by("temp_degc", "source_file", "pulse_id")
         .agg(pl.col("soc").first())
         .sort("temp_degc", "soc", descending=[False, True])
+        .with_columns(
+            pl.int_range(pl.len())
+            .over("temp_degc")
+            .replace_strict(dict(enumerate(TEST_LEVELS)))
+            .alias("level")
+        )
+        .filter((pl.col("level") * 100).round() % test_step == 0)
         .with_columns(
             pl.int_range(pl.len()).over("temp_degc").alias("i"),
             pl.len().over("temp_degc").alias("n"),
@@ -124,22 +149,23 @@ def score(
     }
 
 
-def fit_fold(lambda_soc: float, lambda_t: float, fold: str, soc_step: int) -> None:
+def fit_fold(
+    lambda_soc: float, lambda_t: float, fold: str, soc_step: int, test_step: int
+) -> None:
     labeled = fit_ecm.label_pulses(
         data.load_fit(), capacity_ah=data.load_manifest()["capacity_ah"][0]
     )
     curve = data.c20_ocv_curve()
-    pulses = folds(labeled)
+    pulses = folds(labeled, test_step)
     if fold in TEMP_FOLDS:
         removed = pulses.filter(pl.col("temp_degc") == int(fold[1:]))
     else:
         removed = pulses.filter(pl.col("fold") == int(fold))
     key = pl.struct("source_file", "pulse_id")
-    is_removed = key.is_in(
-        removed.select("source_file", "pulse_id").to_struct().implode()
-    )
+    used = pulses.join(removed, on=["source_file", "pulse_id"], how="anti")
+    is_used = key.is_in(used.select("source_file", "pulse_id").to_struct().implode())
     train = labeled.with_columns(
-        (pl.col("qualified") & ~(is_removed & (pl.col("c_rate") == C_RATE))).alias(
+        (pl.col("qualified") & (is_used | (pl.col("c_rate") != C_RATE))).alias(
             "qualified"
         )
     )
@@ -177,13 +203,14 @@ def fit_fold(lambda_soc: float, lambda_t: float, fold: str, soc_step: int) -> No
     check_mv = abs(np.sqrt(check["mse_pulse"]) - first["rmse_pulse_mv"])
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    with open(result_path(lambda_soc, lambda_t, fold, soc_step), "wb") as f:
+    with open(result_path(lambda_soc, lambda_t, fold, soc_step, test_step), "wb") as f:
         pickle.dump(
             {
                 "lambda_soc": lambda_soc,
                 "lambda_t": lambda_t,
                 "fold": fold,
                 "soc_step": soc_step,
+                "test_step": test_step,
                 "tau_ranges": fit_ecm.TAU_RANGES_S,
                 "lut": lut,
                 "fit_pulses": diag.pulses,
@@ -196,7 +223,7 @@ def fit_fold(lambda_soc: float, lambda_t: float, fold: str, soc_step: int) -> No
         )
     print(
         f"lambda_soc {lambda_soc:g} lambda_t {lambda_t:g} fold {fold} "
-        f"step {soc_step} %: "
+        f"nodes {soc_step} %, test step {test_step} %: "
         f"{diag.status}, {diag.iterations} it, {fit_s:.0f} s, {len(held)} removed, "
         f"score check {check_mv:.1e} mV",
         flush=True,
@@ -205,11 +232,11 @@ def fit_fold(lambda_soc: float, lambda_t: float, fold: str, soc_step: int) -> No
 
 def run_grid() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for lambda_soc, lambda_t, fold, soc_step in GRID:
-        out = result_path(lambda_soc, lambda_t, fold, soc_step)
+    for run in GRID:
+        out = result_path(*run)
         if out.exists():
             continue
-        args = [str(x) for x in (lambda_soc, lambda_t, fold, soc_step)]
+        args = [str(x) for x in run]
         with open(out.with_suffix(".log"), "w") as log:
             done = subprocess.run(
                 [sys.executable, __file__, *args],
@@ -223,7 +250,13 @@ def run_grid() -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 5:
-        fit_fold(float(sys.argv[1]), float(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+    if len(sys.argv) == 6:
+        fit_fold(
+            float(sys.argv[1]),
+            float(sys.argv[2]),
+            sys.argv[3],
+            int(sys.argv[4]),
+            int(sys.argv[5]),
+        )
     else:
         run_grid()

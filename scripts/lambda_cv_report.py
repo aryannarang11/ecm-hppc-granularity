@@ -1,10 +1,13 @@
-"""Scores of the lambda cross-validation, as tables and reports/figures/lambda_cv.png.
+"""Scores of the lambda cross-validation, as tables and two plots.
+
+reports/figures/lambda_cv.png: lambda_SOC and lambda_T, all test levels.
+reports/figures/test_step_cv.png: lambda_SOC for each HPPC test step.
 
 Reads data/cv/*.pkl from scripts/lambda_cv.py.  Score = sqrt(mean over the
 removed pulses of (MSE_pulse + MSE_rest) / 2): each pulse counts once, and its
 pulse and rest count equally, as in the fit cost.  The SOC folds and the
-temperature folds are scored apart.  Only the chosen SOC node step is shown.  A lambda value is shown only when all
-its folds are done.
+temperature folds are scored apart.  Only the chosen SOC node step is shown.
+A lambda value is shown only when all its folds are done.
 """
 
 import pickle
@@ -16,8 +19,17 @@ from matplotlib.ticker import FixedLocator, NullFormatter, NullLocator, ScalarFo
 
 ROOT = Path(__file__).resolve().parents[1]
 CHOSEN_SOC, CHOSEN_T, CHOSEN_STEP = 3e-4, 5e-4, 5
-N_FOLDS = {"soc": 4, "temp": 3}
+#: Chosen lambda_SOC by test step (5 = all levels), as in scripts/fit_luts.py.
+CHOSEN_SOC_BY_TEST_STEP = {5: 3e-4, 10: 3e-3, 20: 1e-3}
+#: Folds by kind; at the 20 % test step fold 3 is empty.
+N_FOLDS = {"soc": 4, "temp": 3, "soc20": 3}
 INK, MUTED, GRID, SERIES = "#0b0b0b", "#52514e", "#e4e3df", "#2a78d6"
+#: Categorical slots 1 to 3 of the dataviz default palette, with a marker each.
+TEST_STEP_STYLE = {
+    5: ("all levels", "#2a78d6", "o"),
+    10: ("10 %", "#eb6834", "s"),
+    20: ("20 %", "#1baf7a", "^"),
+}
 
 
 def load() -> pl.DataFrame:
@@ -31,6 +43,7 @@ def load() -> pl.DataFrame:
                 pl.lit(run["lambda_t"]).alias("lambda_t"),
                 pl.lit(str(run["fold"])).alias("fold"),
                 pl.lit(run.get("soc_step", 1)).alias("soc_step"),
+                pl.lit(run.get("test_step", 5)).alias("test_step"),
                 pl.lit("temp" if str(run["fold"]).startswith("T") else "soc").alias(
                     "kind"
                 ),
@@ -53,9 +66,90 @@ def scores(held: pl.DataFrame, by: str) -> pl.DataFrame:
             pl.col("mse_rest").mean().sqrt().alias("rest_mv"),
             pl.col("mse").sqrt().max().alias("worst_mv"),
         )
-        .filter(pl.col("folds") == N_FOLDS[held["kind"][0]])
+        .filter(pl.col("folds") == N_FOLDS[n_folds_key(held)])
         .sort(by)
     )
+
+
+def n_folds_key(held: pl.DataFrame) -> str:
+    kind = held["kind"][0]
+    return kind + ("20" if kind == "soc" and held["test_step"][0] == 20 else "")
+
+
+def style_axis(ax: plt.Axes, values: pl.Series) -> None:
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.yaxis.set_major_locator(
+        FixedLocator([2, 3, 5, 7, 10, 20, 30, 50, 70, 100, 200, 300])
+    )
+    ax.yaxis.set_major_formatter(ScalarFormatter())
+    ax.yaxis.set_minor_locator(NullLocator())
+    ax.yaxis.set_minor_formatter(NullFormatter())
+    ax.set_ylim(values.min() / 1.3, values.max() * 1.3)
+    ax.grid(True, color=GRID, lw=0.8)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_color(MUTED)
+    ax.tick_params(colors=MUTED)
+
+
+def plot_test_steps(soc: pl.DataFrame, out: Path) -> None:
+    """lambda_SOC score curves of all test steps on one axis, chosen values ringed."""
+    fig, ax = plt.subplots(figsize=(7, 4.5))
+    curves = {
+        step: scores(soc.filter(pl.col("test_step") == step), "lambda_soc")
+        for step in TEST_STEP_STYLE
+    }
+    for step, s in curves.items():
+        name, color, marker = TEST_STEP_STYLE[step]
+        ax.plot(
+            s["lambda_soc"],
+            s["score_mv"],
+            color=color,
+            lw=2,
+            marker=marker,
+            ms=8,
+            mec="white",
+            mew=1.5,
+            zorder=3,
+            label=f"{name} ({s['pulses'].max()} removed pulses)",
+        )
+        c = s.filter(pl.col("lambda_soc") == CHOSEN_SOC_BY_TEST_STEP[step])
+        x, y = c["lambda_soc"][0], c["score_mv"][0]
+        ax.plot(x, y, "o", ms=14, mfc="none", mec=INK, mew=1.5, zorder=4)
+        ax.annotate(
+            f"{y:.1f} mV",
+            (x, y),
+            xytext=(0, -20),
+            textcoords="offset points",
+            ha="center",
+            va="top",
+            color=INK,
+            fontsize=9,
+        )
+    values = pl.concat([s["score_mv"] for s in curves.values()])
+    style_axis(ax, values)
+    ax.set_ylim(bottom=values.min() / 1.6)  # room for the labels below the rings
+    ax.set_xlabel(r"$\lambda_{SOC}$", color=INK)
+    ax.set_ylabel("Score on removed pulses (mV, log)", color=INK)
+    ax.set_title(
+        f"SOC folds by test step, $\\lambda_T$ = {CHOSEN_T:g}; ring = chosen",
+        color=INK,
+        fontsize=11,
+        loc="left",
+    )
+    ax.legend(frameon=False, labelcolor=INK, fontsize=9, loc="upper right")
+    fig.suptitle(
+        f"1 C cross-validation, {CHOSEN_STEP} % SOC nodes: score on the removed pulses",
+        x=0.01,
+        ha="left",
+        color=MUTED,
+        fontsize=9,
+    )
+    fig.tight_layout()
+    fig.savefig(out, dpi=150)
 
 
 def by_temperature(held: pl.DataFrame, by: str) -> pl.DataFrame:
@@ -96,24 +190,9 @@ def plot(panels: list[tuple[pl.DataFrame, str, float, str, str]], out: Path) -> 
                 color=INK,
                 fontsize=9,
             )
-        ax.set_xscale("log")
-        ax.set_yscale("log")
-        ax.yaxis.set_major_locator(
-            FixedLocator([2, 3, 5, 7, 10, 20, 30, 50, 70, 100, 200, 300])
-        )
-        ax.yaxis.set_major_formatter(ScalarFormatter())
-        ax.yaxis.set_minor_locator(NullLocator())
-        ax.yaxis.set_minor_formatter(NullFormatter())
-        ax.set_ylim(values.min() / 1.3, values.max() * 1.3)
+        style_axis(ax, values)
         ax.set_xlabel(name, color=INK)
         ax.set_title(title, color=INK, fontsize=11, loc="left")
-        ax.grid(True, color=GRID, lw=0.8)
-        ax.set_axisbelow(True)
-        for side in ("top", "right"):
-            ax.spines[side].set_visible(False)
-        for side in ("left", "bottom"):
-            ax.spines[side].set_color(MUTED)
-        ax.tick_params(colors=MUTED)
     axes[0].set_ylabel("Score on removed pulses (mV, log)", color=INK)
     fig.suptitle(
         f"1 C cross-validation, {CHOSEN_STEP} % SOC nodes: score on the removed pulses",
@@ -129,6 +208,10 @@ def plot(panels: list[tuple[pl.DataFrame, str, float, str, str]], out: Path) -> 
 
 def main() -> None:
     held = load().filter(pl.col("soc_step") == CHOSEN_STEP)
+    all_steps = held.filter(
+        (pl.col("kind") == "soc") & (pl.col("lambda_t") == CHOSEN_T)
+    )
+    held = held.filter(pl.col("test_step") == 5)
     soc = held.filter((pl.col("kind") == "soc") & (pl.col("lambda_t") == CHOSEN_T))
     temp = held.filter(
         (pl.col("kind") == "temp") & (pl.col("lambda_soc") == CHOSEN_SOC)
@@ -168,6 +251,7 @@ def main() -> None:
         ],
         ROOT / "reports" / "figures" / "lambda_cv.png",
     )
+    plot_test_steps(all_steps, ROOT / "reports" / "figures" / "test_step_cv.png")
 
 
 if __name__ == "__main__":
