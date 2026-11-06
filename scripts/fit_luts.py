@@ -3,9 +3,8 @@
 Usage: python scripts/fit_luts.py C_RATE [TEST_STEP]
 
 TEST_STEP is the HPPC test step in percent (5 = all levels, as tested; 10;
-20).  Only 1 C has the 10 and 20 % steps so far: the other 1 C pulses are not
-used.  Uses the smoothing weights from the cross-validation
-(reports/lambda_tuning.md).  Writes data/luts/{C_RATE}C.pkl (with
+20): only the pulses at the levels on that step are used.  Uses the
+smoothing weights from the cross-validation (reports/lambda_tuning.md).  Writes data/luts/{C_RATE}C.pkl (with
 _s{TEST_STEP} added when the step is not 5 %): the Lut and the
 FitDiagnostics.  One fit peaks at about 6 GB, so fit one LUT at a time.
 """
@@ -15,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from lambda_cv import folds
+from lambda_cv import levels, on_test_step
 
 from battery_sandbox import data, fit_ecm
 
@@ -29,11 +28,12 @@ def main(c_rate: float, test_step: int) -> None:
     labeled = fit_ecm.label_pulses(
         data.load_fit(), capacity_ah=data.load_manifest()["capacity_ah"][0]
     )
-    if test_step != 5:
-        if c_rate != 1.0:
-            raise ValueError("the 10 and 20 % test steps are only set up for 1 C")
-        used = folds(labeled, test_step).select("source_file", "pulse_id")
-        labeled = labeled.join(used, on=["source_file", "pulse_id"], how="semi")
+    used = levels(labeled).filter(on_test_step(test_step))
+    labeled = labeled.join(
+        used.select("source_file", "pulse_id"),
+        on=["source_file", "pulse_id"],
+        how="semi",
+    )
     start = time.time()
     lut, diag = fit_ecm.fit_lut(
         labeled, data.c20_ocv_curve(), c_rate, LAMBDA_SOC[test_step], LAMBDA_T

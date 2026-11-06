@@ -93,20 +93,41 @@ def result_path(
     return OUT_DIR / f"soc{lambda_soc:.0e}_t{lambda_t:.0e}_f{fold}{step}.pkl"
 
 
-def folds(labeled: pl.DataFrame, test_step: int) -> pl.DataFrame:
-    """One row per used pulse at C_RATE, with its SOC ``fold`` (null: always fitted)."""
+def levels(labeled: pl.DataFrame) -> pl.DataFrame:
+    """One row per qualified pulse at any C-rate, with its protocol ``level``.
+
+    The pulses of a test are numbered into pulse sets, in test order: a new
+    set starts where the SOC falls by more than 0.02 from the pulse before.
+    Set k is at TEST_LEVELS[k].
+    """
     return (
-        labeled.filter((pl.col("c_rate") == C_RATE) & pl.col("qualified"))
-        .group_by("temp_degc", "source_file", "pulse_id")
-        .agg(pl.col("soc").first())
-        .sort("temp_degc", "soc", descending=[False, True])
+        labeled.filter(pl.col("pulse_id").is_not_null())
+        .group_by("temp_degc", "source_file", "pulse_id", "c_rate")
+        .agg(pl.col("soc").first(), pl.col("qualified").first())
+        .sort("source_file", "pulse_id")
         .with_columns(
-            pl.int_range(pl.len())
-            .over("temp_degc")
+            (pl.col("soc").diff() < -0.02)
+            .fill_null(False)
+            .cum_sum()
+            .over("source_file")
             .replace_strict(dict(enumerate(TEST_LEVELS)))
             .alias("level")
         )
-        .filter((pl.col("level") * 100).round() % test_step == 0)
+        .filter(pl.col("qualified"))
+        .drop("qualified")
+    )
+
+
+def on_test_step(test_step: int) -> pl.Expr:
+    return (pl.col("level") * 100).round() % test_step == 0
+
+
+def folds(labeled: pl.DataFrame, test_step: int) -> pl.DataFrame:
+    """One row per used pulse at C_RATE, with its SOC ``fold`` (null: always fitted)."""
+    return (
+        levels(labeled)
+        .filter((pl.col("c_rate") == C_RATE) & on_test_step(test_step))
+        .sort("temp_degc", "soc", descending=[False, True])
         .with_columns(
             pl.int_range(pl.len()).over("temp_degc").alias("i"),
             pl.len().over("temp_degc").alias("n"),
