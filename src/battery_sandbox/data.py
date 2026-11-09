@@ -170,6 +170,30 @@ def hppc_files(root: Path | None = None) -> dict[int, Path]:
     return files
 
 
+def step_down_logs(root: Path | None = None) -> dict[int, pl.DataFrame]:
+    """Map each temperature to the "dis5_10p" log beside its HPPC log.
+
+    That log holds the step-down discharges between the HPPC pulse sets, at
+    0.87 A, and the rest after each (rows every 60 s, then every 300 s).  Its
+    ``Time`` is moved onto the HPPC log's ``Time``, by the start stamps (to
+    1 s).  The two logs share one Ah counter.
+    """
+    logs = {}
+    for temp, hppc in hppc_files(root).items():
+        hits = sorted(hppc.parent.glob("*dis5_10p.mat"))
+        if len(hits) != 1:
+            raise RuntimeError(
+                f"expected one step-down log at {temp} degC, found {len(hits)}: {hits}"
+            )
+        log = load_mat(hits[0])
+        start = _start_timestamp(log) - _start_timestamp(load_mat(hppc))
+        offset_s = start.total_seconds()
+        logs[temp] = log.select(
+            pl.col("Time") + offset_s, *(pl.col(c) for c in MEASUREMENT_COLUMNS[1:])
+        )
+    return logs
+
+
 def drive_cycle_files(
     root: Path | None = None, *, include_mixed: bool = True
 ) -> dict[tuple[int, str], Path]:

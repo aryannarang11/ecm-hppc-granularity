@@ -24,12 +24,13 @@ TEMP_NODES_DEGC = np.array([-20.0, -10.0, 0.0, 10.0, 25.0])
 N_RC_RANGE = (1, 3)
 
 #: Default time-constant bounds, in s, one (low, high) per branch: 2RC.
-#: tau1 >= 0.1 s, the pulse row spacing.  tau1 <= 3 s and tau2 >= 9 s keep
-#: the fast and slow branches apart.  The last branch needs a cap: much
-#: beyond the 1200 s rest the data cannot separate its R from its tau.  At
-#: 1 C no pulse comes near any bound except the 0.1 s floor (one pulse); the
-#: earlier (0.2, 6) / (18, 1200) held 16 pulses on the floors (2026-11-03).
-TAU_RANGES_S = ((0.1, 3.0), (9.0, 1800.0))
+#: tau1 >= 0.1 s, the pulse row spacing.  Otherwise wide, so that the data
+#: sets the values: with the step-down windows in the fit, (0.1, 3) / (9,
+#: 1800) held 40 of 1680 tau nodes on a bound; with no gap, (0.1, 20) / (20,
+#: 3600), 8.  tau2 >= 2.5 * tau1's cap keeps the fast and slow branches
+#: apart.  The 3600 s cap stays near the longest rests (20-60 min): beyond
+#: them the data cannot separate the slow branch's R from its tau.
+TAU_RANGES_S = ((0.1, 12.0), (30.0, 3600.0))
 
 #: Lower bound on the leftover voltage of the slowest branch at a pulse start,
 #: in V (the upper bound is 0).  The largest measured leftover is ~13.5 mV
@@ -119,6 +120,93 @@ def label_pulses(frame: pl.DataFrame, capacity_ah: float) -> pl.DataFrame:
         c_rate.alias("c_rate"),
         ((pulse_s >= _MIN_PULSE_S) & (rest_s >= _MIN_REST_S)).alias("qualified"),
     )
+
+
+#: Step-down windows get pulse ids from here up, apart from the pulses' ids.
+STEP_DOWN_ID_START = 10_000
+
+
+def step_down_windows(
+    frame: pl.DataFrame, logs: dict[int, pl.DataFrame], capacity_ah: float
+) -> pl.DataFrame:
+    """The step-down discharges between the HPPC pulse sets, as fit windows.
+
+    ``frame`` is the HPPC data (``data.load_fit``), ``logs`` the step-down
+    logs (``data.step_down_logs``).  One window per gap in an HPPC log, in the
+    columns of :func:`label_pulses`:
+
+    1. row 0, the last HPPC row before the gap (about 1 min after the last
+       pulse of the set).  It takes the step-down current, which starts about
+       1 s later, so the model discharges from row 0 on;
+    2. the step-down log's rows in the gap: the discharge (``on``), then the
+       rest up to the next HPPC row.  The step-down log writes its first row
+       60 s into the discharge, and its last discharge row where the
+       discharge ends;
+    3. after that last discharge row, an added row 1 ms later with no current,
+       so the current does not hold on to the next row 300 s later.  It has
+       no measured voltage (it repeats the row before), so ``fitted`` is
+       false: the fit gives it no weight.
+
+    ``soc`` continues from row 0 by the shared Ah counter.  ``pulse_id``
+    counts from STEP_DOWN_ID_START, ``c_rate`` is null (the caller sets the
+    C-rate of the fit the windows join) and ``qualified`` is true.
+    """
+    windows = []
+    for (source_file,), hppc in frame.group_by("source_file", maintain_order=True):
+        hppc = hppc.sort("Time")
+        log = logs[hppc["temp_degc"][0]]
+        time = hppc["Time"].to_numpy()
+        for k, g in enumerate(np.flatnonzero(np.diff(time) > _GAP_THRESHOLD_S)):
+            gap = log.filter(pl.col("Time").is_between(time[g], time[g + 1], "right"))
+            on = (gap["Current"] < -_ON_THRESHOLD_A).to_numpy()
+            if not on.any():
+                continue
+            last = int(np.flatnonzero(on)[-1])
+            start = hppc[int(g)]
+            current = float(np.median(gap["Current"].to_numpy()[on]))
+            off = gap[last].with_columns(
+                pl.col("Time") + 1e-3, pl.lit(0.0).alias("Current")
+            )
+            window = pl.concat(
+                [
+                    start.select(gap.columns).with_columns(
+                        pl.lit(current).alias("Current")
+                    ),
+                    gap[: last + 1],
+                    off,
+                    gap[last + 1 :],
+                ]
+            )
+            on = np.r_[False, on[: last + 1], False, on[last + 1 :]]
+            fitted = np.ones(len(window), bool)
+            fitted[last + 2] = False
+            windows.append(
+                window.with_columns(
+                    pl.lit(hppc["temp_degc"][0]).alias("temp_degc"),
+                    pl.lit(source_file)
+                    .cast(frame["source_file"].dtype)
+                    .alias("source_file"),
+                    (
+                        start["soc"][0] + (pl.col("Ah") - start["Ah"][0]) / capacity_ah
+                    ).alias("soc"),
+                    pl.Series("on", on),
+                    pl.lit(STEP_DOWN_ID_START + k, pl.UInt32).alias("pulse_id"),
+                    pl.lit(None, pl.Float64).alias("c_rate"),
+                    pl.lit(True).alias("qualified"),
+                    pl.Series("fitted", fitted),
+                ).select(
+                    "temp_degc",
+                    "source_file",
+                    *gap.columns,
+                    "soc",
+                    "on",
+                    "pulse_id",
+                    "c_rate",
+                    "qualified",
+                    "fitted",
+                )
+            )
+    return pl.concat(windows)
 
 
 def ocv(curve: pl.DataFrame, soc: np.ndarray) -> np.ndarray:
@@ -322,8 +410,13 @@ def _window(
         shape=(n, len(temp_nodes) * n_s),
     )
     on = frame["on"].to_numpy()[1:]
+    # A row with "fitted" false has no measured voltage: no weight.
+    fitted = np.ones(len(frame), bool)
+    if "fitted" in frame.columns:
+        fitted = frame["fitted"].fill_null(True).to_numpy()
+    rest = ~on & fitted[1:]
     # The pulse and the rest after it count equally, whatever their row counts.
-    weight = np.where(on, 1 / np.sqrt(on.sum()), 1 / np.sqrt((~on).sum()))
+    weight = np.where(on, 1 / np.sqrt(on.sum()), rest / np.sqrt(rest.sum()))
     return _Window(
         frame=frame,
         time=frame["Time"].to_numpy(),
@@ -480,13 +573,15 @@ def fit_lut(
     # R0 starts from the voltage step at each pulse start, divided by the
     # current of that first pulse row (at 0.5 C the current is still rising):
     # per test along SOC, then across the tests along 1/T, flat at the ends.
+    # Pulses only: the step-downs are logged every 60 s.
+    fast = [w for w in windows if w.frame["pulse_id"][0] < STEP_DOWN_ID_START]
     start = pl.DataFrame(
         {
-            "temp_degc": [w.frame["temp_degc"][0] for w in windows],
-            "cell": [w.frame["Battery_Temp_degC"][0] for w in windows],
-            "soc": [w.frame["soc"][0] for w in windows],
+            "temp_degc": [w.frame["temp_degc"][0] for w in fast],
+            "cell": [w.frame["Battery_Temp_degC"][0] for w in fast],
+            "soc": [w.frame["soc"][0] for w in fast],
             "log_r0": [
-                np.log((w.voltage[1] - w.voltage[0]) / w.current[1]) for w in windows
+                np.log((w.voltage[1] - w.voltage[0]) / w.current[1]) for w in fast
             ],
         }
     ).sort("temp_degc", "soc")
@@ -555,7 +650,9 @@ def fit_lut(
                 "cell_temp_degc": w.frame["Battery_Temp_degC"][0],
                 "v_slow_start_v": v_slow,
                 "rmse_pulse_mv": float(np.sqrt(np.mean(error_mv[on] ** 2))),
-                "rmse_rest_mv": float(np.sqrt(np.mean(error_mv[~on] ** 2))),
+                "rmse_rest_mv": float(
+                    np.sqrt(np.mean(error_mv[~on & (w.weight > 0)] ** 2))
+                ),
             }
         )
         rows.append(
