@@ -15,6 +15,15 @@ sustained current.  A step-down is used only when:
   their voltage loss between R0, R1 and R2: only the pulses can, and below
   them the split is free (it gave R0 > 0.4 ohm at 10 degC, SOC 0.14).
 
+The step-downs are at 0.87 A, below the lowest pulse current (1.45 A), but
+they join the fits of all C-rates.  R0 + R1 falls as the current rises, so in
+a high C-rate fit the fast resistances are too small for a step-down, and R2
+takes the missing loss.  So in the step-down rows, log R0 and log R1 get a
+fixed shift: log(R0 + R1) at the step-down current minus log(R0 + R1) at the
+fit's pulse current, from the LUTs in data/luts/sd_base/ (the previous fit,
+same test step).  Along the current, log(R0 + R1) is linear in I through the
+pulse currents, and continues below 1.45 A along the 0.5-1 C line.
+
 Uses the smoothing weights from the cross-validation
 (reports/lambda_tuning.md).  Writes data/luts/{C_RATE}C.pkl (with
 _s{TEST_STEP} added when the step is not 5 %): the Lut and the
@@ -26,8 +35,10 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 from lambda_cv import levels, on_test_step
+from param_vs_current import C_RATES, pulse_currents
 
 from battery_sandbox import data, fit_ecm
 
@@ -35,6 +46,36 @@ from battery_sandbox import data, fit_ecm
 LAMBDA_SOC = {5: 3e-4, 10: 3e-3, 20: 1e-3}
 LAMBDA_T = 5e-4
 OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "luts"
+BASE_DIR = OUT_DIR / "sd_base"
+
+
+def fast_factor(windows: pl.DataFrame, c_rate: float, test_step: int) -> pl.Series:
+    """log_fast_factor of each step-down row (see the module docstring)."""
+    step = "" if test_step == 5 else f"_s{test_step}"
+    luts = []
+    for c in C_RATES:
+        with open(BASE_DIR / f"{c:g}C{step}.pkl", "rb") as f:
+            luts.append(pickle.load(f)["lut"])
+    by_rate = pulse_currents()
+    currents = np.array([by_rate[c] for c in C_RATES])
+    soc = windows["soc"].to_numpy()
+    temp = windows["Battery_Temp_degC"].to_numpy()
+    log_fast = np.array(
+        [np.log(p["r0"] + p["r"][0]) for p in (lut.at(soc, temp) for lut in luts)]
+    )  # (current, row)
+    # The step-down current of each window: the median of its discharge rows.
+    amps = (
+        windows.select(
+            pl.col("Current").filter(pl.col("on")).abs().median().over("pulse_id")
+        )
+        .to_series()
+        .to_numpy()
+    )
+    k = np.clip(np.searchsorted(currents, amps, side="right") - 1, 0, len(currents) - 2)
+    w = (amps - currents[k]) / (currents[k + 1] - currents[k])  # < 0: below 1.45 A
+    rows = np.arange(len(soc))
+    at_step_down = (1 - w) * log_fast[k, rows] + w * log_fast[k + 1, rows]
+    return pl.Series("log_fast_factor", at_step_down - log_fast[C_RATES.index(c_rate)])
 
 
 def step_downs(
@@ -80,8 +121,9 @@ def step_downs(
         # The step-down ending at the lowest pulse differs from it by rounding.
         .filter(on_test_step(test_step) & (pl.col("end") >= pl.col("lowest") - 1e-9))
     )
-    return windows.join(summary.select(key), on=key, how="semi").with_columns(
-        pl.lit(c_rate).alias("c_rate")
+    windows = windows.join(summary.select(key), on=key, how="semi")
+    return windows.with_columns(
+        pl.lit(c_rate).alias("c_rate"), fast_factor(windows, c_rate, test_step)
     )
 
 
@@ -117,7 +159,9 @@ def main(c_rate: float, test_step: int) -> None:
         f"{c_rate:g} C, test step {test_step} %: {diag.status}, "
         f"{diag.iterations} it, {fit_s:.0f} s, "
         f"{len(diag.pulses) - n_step_downs} pulses + {n_step_downs} step-downs, "
-        f"nodes at bound {diag.nodes_at_bound}",
+        f"nodes at bound {diag.nodes_at_bound}, "
+        f"step-down fast factor {np.exp(windows['log_fast_factor']).median():.2f} "
+        f"(median)",
         flush=True,
     )
 

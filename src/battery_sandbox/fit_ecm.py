@@ -384,6 +384,7 @@ class _Window:
     interpolation: ca.DM  # rows x nodes: each row's weights on its 4 nodes
     weight: np.ndarray  # for rows 1 onward
     rest_start: int  # first row after the last pulse row
+    log_fast_factor: np.ndarray  # added to log R0 and the fast log R of each row
 
 
 def _window(
@@ -426,6 +427,11 @@ def _window(
         interpolation=ca.DM(interpolation.tocsc()),
         weight=weight,
         rest_start=int(np.flatnonzero(frame["on"].to_numpy())[-1]) + 1,
+        log_fast_factor=(
+            frame["log_fast_factor"].fill_null(0.0).to_numpy()
+            if "log_fast_factor" in frame.columns
+            else np.zeros(n)
+        ),
     )
 
 
@@ -441,15 +447,20 @@ def _window_voltage(
     ``log_r0`` is the node vector of log R0; ``log_r`` and ``log_tau`` hold
     one node vector per branch, fastest first.  Each row's parameters are its
     bilinear interpolation of the log nodes (SOC, and 1/T), then exp.  The
-    model is the one of ``simulate_rc``.
+    model is the one of ``simulate_rc``.  The window's ``log_fast_factor`` is
+    added to log R0 and to the log R of every branch but the slowest.
     """
     w = window
     e, n = w.rest_start, len(w.time)
     dt_rest = ca.DM(np.diff(w.time[e:]))
     starts = [ca.MX(0)] * (len(log_r) - 1) + [v_slow_start]
-    total = ca.DM(w.current) * ca.exp(ca.mtimes(w.interpolation, log_r0))
-    for log_r_k, log_tau_k, v_start in zip(log_r, log_tau, starts, strict=True):
-        r = ca.exp(ca.mtimes(w.interpolation, log_r_k))
+    fast = ca.DM(w.log_fast_factor)
+    shifts = [fast] * (len(log_r) - 1) + [ca.DM.zeros(n)]
+    total = ca.DM(w.current) * ca.exp(ca.mtimes(w.interpolation, log_r0) + fast)
+    for log_r_k, log_tau_k, v_start, shift in zip(
+        log_r, log_tau, starts, shifts, strict=True
+    ):
+        r = ca.exp(ca.mtimes(w.interpolation, log_r_k) + shift)
         tau = ca.exp(ca.mtimes(w.interpolation, log_tau_k))
         # Through the pulse, step row by row.  In the rest after it the
         # current is 0, so the branch only decays: v[n] = v[e] * exp(-sum of
