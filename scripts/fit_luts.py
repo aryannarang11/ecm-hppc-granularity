@@ -1,6 +1,6 @@
 """Fit the final LUT of one C-rate, with its qualified pulses and the step-downs.
 
-Usage: python scripts/fit_luts.py C_RATE [TEST_STEP]
+Usage: python scripts/fit_luts.py C_RATE [TEST_STEP] [--no-step-down-factor]
 
 TEST_STEP is the HPPC test step in percent (5 = all levels, as tested; 10;
 20): only the pulses at the levels on that step are used.  The step-down
@@ -20,14 +20,20 @@ they join the fits of all C-rates.  R0 + R1 falls as the current rises, so in
 a high C-rate fit the fast resistances are too small for a step-down, and R2
 takes the missing loss.  So in the step-down rows, log R0 and log R1 get a
 fixed shift: log(R0 + R1) at the step-down current minus log(R0 + R1) at the
-fit's pulse current, from the LUTs in data/luts/sd_base/ (the previous fit,
-same test step).  Along the current, log(R0 + R1) is linear in I through the
-pulse currents, and continues below 1.45 A along the 0.5-1 C line.
+fit's pulse current, from the LUTs fitted without it (same test step).  Along the
+current, log(R0 + R1) is linear in I through the pulse currents, and
+continues below 1.45 A along the 0.5-1 C line.
+
+So the LUTs take two passes per test step:
+
+1. ``--no-step-down-factor``: the same fit without the shift, for all four
+   C-rates.  Writes data/luts/no_step_down_factor/.
+2. Without the flag: the shift comes from those four LUTs.  Writes
+   data/luts/.
 
 Uses the smoothing weights from the cross-validation
-(reports/lambda_tuning.md).  Writes data/luts/{C_RATE}C.pkl (with
-_s{TEST_STEP} added when the step is not 5 %): the Lut and the
-FitDiagnostics.  One fit peaks at about 6 GB, so fit one LUT at a time.
+(reports/lambda_tuning.md).  Writes {C_RATE}C.pkl (with _s{TEST_STEP}
+added when the step is not 5 %): the Lut and the FitDiagnostics.  One fit peaks at about 6 GB, so fit one LUT at a time.
 """
 
 import pickle
@@ -46,7 +52,7 @@ from battery_sandbox import data, fit_ecm
 LAMBDA_SOC = {5: 3e-4, 10: 3e-3, 20: 1e-3}
 LAMBDA_T = 5e-4
 OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "luts"
-BASE_DIR = OUT_DIR / "sd_base"
+NO_FACTOR_DIR = OUT_DIR / "no_step_down_factor"
 
 
 def fast_factor(windows: pl.DataFrame, c_rate: float, test_step: int) -> pl.Series:
@@ -54,7 +60,12 @@ def fast_factor(windows: pl.DataFrame, c_rate: float, test_step: int) -> pl.Seri
     step = "" if test_step == 5 else f"_s{test_step}"
     luts = []
     for c in C_RATES:
-        with open(BASE_DIR / f"{c:g}C{step}.pkl", "rb") as f:
+        path = NO_FACTOR_DIR / f"{c:g}C{step}.pkl"
+        if not path.exists():
+            raise SystemExit(
+                f"{path} is missing: run the --no-step-down-factor fits first."
+            )
+        with open(path, "rb") as f:
             luts.append(pickle.load(f)["lut"])
     by_rate = pulse_currents()
     currents = np.array([by_rate[c] for c in C_RATES])
@@ -79,7 +90,11 @@ def fast_factor(windows: pl.DataFrame, c_rate: float, test_step: int) -> pl.Seri
 
 
 def step_downs(
-    frame: pl.DataFrame, labeled: pl.DataFrame, c_rate: float, test_step: int
+    frame: pl.DataFrame,
+    labeled: pl.DataFrame,
+    c_rate: float,
+    test_step: int,
+    factor: bool = True,
 ) -> pl.DataFrame:
     """The step-down windows this fit uses, with ``c_rate`` set to the fit's."""
     capacity_ah = data.load_manifest()["capacity_ah"][0]
@@ -122,18 +137,19 @@ def step_downs(
         .filter(on_test_step(test_step) & (pl.col("end") >= pl.col("lowest") - 1e-9))
     )
     windows = windows.join(summary.select(key), on=key, how="semi")
-    return windows.with_columns(
-        pl.lit(c_rate).alias("c_rate"), fast_factor(windows, c_rate, test_step)
-    )
+    windows = windows.with_columns(pl.lit(c_rate).alias("c_rate"))
+    if not factor:
+        return windows.with_columns(pl.lit(0.0).alias("log_fast_factor"))
+    return windows.with_columns(fast_factor(windows, c_rate, test_step))
 
 
-def main(c_rate: float, test_step: int) -> None:
+def main(c_rate: float, test_step: int, factor: bool) -> None:
     frame = data.load_fit()
     labeled = fit_ecm.label_pulses(
         frame, capacity_ah=data.load_manifest()["capacity_ah"][0]
     )
     used = levels(labeled).filter(on_test_step(test_step))
-    windows = step_downs(frame, labeled, c_rate, test_step)
+    windows = step_downs(frame, labeled, c_rate, test_step, factor)
     labeled = pl.concat(
         [
             labeled.join(
@@ -150,9 +166,10 @@ def main(c_rate: float, test_step: int) -> None:
         labeled, data.c20_ocv_curve(), c_rate, LAMBDA_SOC[test_step], LAMBDA_T
     )
     fit_s = time.time() - start
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir = OUT_DIR if factor else NO_FACTOR_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
     step = "" if test_step == 5 else f"_s{test_step}"
-    with open(OUT_DIR / f"{c_rate:g}C{step}.pkl", "wb") as f:
+    with open(out_dir / f"{c_rate:g}C{step}.pkl", "wb") as f:
         pickle.dump({"lut": lut, "diagnostics": diag, "fit_s": fit_s}, f)
     n_step_downs = windows.select("source_file", "pulse_id").n_unique()
     print(
@@ -167,4 +184,6 @@ def main(c_rate: float, test_step: int) -> None:
 
 
 if __name__ == "__main__":
-    main(float(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 5)
+    flag = "--no-step-down-factor"
+    args = [a for a in sys.argv[1:] if a != flag]
+    main(float(args[0]), int(args[1]) if len(args) > 1 else 5, flag not in sys.argv)
