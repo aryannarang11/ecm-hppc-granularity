@@ -5,6 +5,8 @@ Every assert statement carries a message that explains how to fix a fail if obse
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import casadi as ca
 import numpy as np
 import polars as pl
@@ -316,4 +318,38 @@ def test_casadi_voltage_matches_simulate_rc() -> None:
         "The CasADi voltage expression must equal simulate_rc with the LUT read "
         "at each row's SOC and cell temperature.  A difference means the node "
         "lookup (interpolation weights or node order) or the model is wrong."
+    )
+
+
+# The drive-cycle score of the final LUTs must not change.  The fixture (from
+# scripts/make_udds_fixture.py) holds the 5 % step LUTs of the four C-rates,
+# the C/20 curve and the first 10 min of the 25 degC UDDS log, so the test
+# needs no raw data and no fit.  It checks the LUT lookup, the interpolation
+# along the current and the RC simulation.
+
+UDDS_FIXTURE = Path(__file__).parent / "fixtures" / "udds_25degc_s5.npz"
+#: From scripts/make_udds_fixture.py, with the LUTs of commit 4ce0474.
+EXPECTED_UDDS_RMS_MV = 5.08702
+
+
+def test_drive_cycle_score_is_unchanged() -> None:
+    f = np.load(UDDS_FIXTURE)
+    luts = [
+        fit_ecm.Lut(c, f["temp_nodes_degc"], f["soc_nodes"], r0, r, tau)
+        for c, r0, r, tau in zip(f["c_rates"], f["r0"], f["r"], f["tau"], strict=True)
+    ]
+    curve = pl.DataFrame({"soc": f["curve_soc"], "ocv_v": f["curve_ocv_v"]})
+    soc, temp, current = f["soc"], f["cell_temp_degc"], f["current"]
+    simulated = fit_ecm.simulate_rc(
+        f["time"],
+        current,
+        fit_ecm.ocv(curve, soc),
+        **fit_ecm.lut_set_at(luts, f["currents_a"], soc, temp, current),
+    )
+    rms_mv = 1000 * np.sqrt(np.mean((simulated - f["voltage"]) ** 2))
+    assert rms_mv == pytest.approx(EXPECTED_UDDS_RMS_MV, abs=1e-3), (
+        f"The 25 degC UDDS score changed: {rms_mv:.4f} mV, expected "
+        f"{EXPECTED_UDDS_RMS_MV} mV.  A change in fit_ecm.Lut.at, lut_set_at, ocv "
+        "or simulate_rc changed the simulation.  If the change is intended, "
+        "rerun scripts/make_udds_fixture.py and update EXPECTED_UDDS_RMS_MV."
     )

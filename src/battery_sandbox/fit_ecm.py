@@ -351,6 +351,35 @@ class Lut:
         return {"r0": values[0], "r": values[1 : 1 + n], "tau": values[1 + n :]}
 
 
+def lut_set_at(
+    luts: list[Lut],
+    currents: np.ndarray,
+    soc: np.ndarray,
+    temp_degc: np.ndarray,
+    current: np.ndarray,
+) -> dict[str, np.ndarray]:
+    """``r0``, ``r`` and ``tau`` of each row from one LUT per pulse current.
+
+    ``luts[k]`` was fitted at ``currents[k]`` (A, rising).  Each LUT is read
+    at the row's SOC and temperature; then, along the current, the log values
+    are interpolated between the two pulse currents on each side of |I|,
+    with the weight linear in I, and clamped outside the pulse currents.
+    The result is as ``simulate_rc`` takes it.
+    """
+    log_p = []
+    for lut in luts:
+        p = lut.at(soc, temp_degc)
+        log_p.append(np.log(np.vstack([p["r0"][None], p["r"], p["tau"]])))
+    log_p = np.stack(log_p)  # (current, parameter, row)
+    i = np.clip(np.abs(current), currents[0], currents[-1])
+    k = np.clip(np.searchsorted(currents, i, side="right") - 1, 0, len(currents) - 2)
+    w = (i - currents[k]) / (currents[k + 1] - currents[k])
+    rows = np.arange(len(i))
+    values = np.exp((1 - w) * log_p[k, :, rows].T + w * log_p[k + 1, :, rows].T)
+    n = luts[0].n_rc
+    return {"r0": values[0], "r": values[1 : 1 + n], "tau": values[1 + n :]}
+
+
 @dataclass(frozen=True)
 class FitDiagnostics:
     """What a fit did, for plots and checks.  Not part of the LUT.

@@ -52,28 +52,6 @@ def load_luts(test_step: int) -> list[fit_ecm.Lut]:
     return luts
 
 
-def parameters(
-    luts: list[fit_ecm.Lut],
-    currents: np.ndarray,
-    soc: np.ndarray,
-    temp_degc: np.ndarray,
-    current: np.ndarray,
-) -> dict[str, np.ndarray]:
-    """``r0``, ``r`` and ``tau`` of each row, as ``simulate_rc`` takes them."""
-    log_p = []
-    for lut in luts:
-        p = lut.at(soc, temp_degc)
-        log_p.append(np.log(np.vstack([p["r0"][None], p["r"], p["tau"]])))
-    log_p = np.stack(log_p)  # (current, parameter, row)
-    i = np.clip(np.abs(current), currents[0], currents[-1])
-    k = np.clip(np.searchsorted(currents, i, side="right") - 1, 0, len(currents) - 2)
-    w = (i - currents[k]) / (currents[k + 1] - currents[k])
-    rows = np.arange(len(i))
-    values = np.exp((1 - w) * log_p[k, :, rows].T + w * log_p[k + 1, :, rows].T)
-    n = luts[0].n_rc
-    return {"r0": values[0], "r": values[1 : 1 + n], "tau": values[1 + n :]}
-
-
 def soc_at(curve: pl.DataFrame, v: float) -> float:
     """SOC where the C/20 curve has the voltage ``v`` (above 4.17 V: its slope continues)."""
     grid = np.linspace(0.0, 1.05, 105_001)
@@ -123,7 +101,10 @@ def score_step(
         )
         soc = log["soc_start"][0] + (ah - ah[0]) / capacity_ah
         sim = fit_ecm.simulate_rc(
-            t, i, fit_ecm.ocv(curve, soc), **parameters(luts, currents, soc, temp, i)
+            t,
+            i,
+            fit_ecm.ocv(curve, soc),
+            **fit_ecm.lut_set_at(luts, currents, soc, temp, i),
         )
         e = 1000 * (sim - v)
         above = soc >= soc_low[log["temp_degc"][0]]
