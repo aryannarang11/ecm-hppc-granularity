@@ -14,10 +14,9 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-from drive_cycles import LOAD_A, load_luts
-from param_vs_current import C_RATES, pulse_currents
 
 from battery_sandbox import data, fit_ecm
+from battery_sandbox.hppc_study import C_RATES, LOAD_A, load_luts, pulse_currents
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests" / "fixtures" / "udds_25degc_s5.npz"

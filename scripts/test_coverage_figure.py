@@ -18,11 +18,10 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
-from drive_cycle_figure import MUTED
-from lowest_pulse_figure import TEMP_ORDER, color_bar, draw_grid
-from param_vs_current import C_RATES
 
 from battery_sandbox import data, fit_ecm
+from battery_sandbox.hppc_study import C_RATES
+from battery_sandbox.plots import MUTED, TEMP_ORDER, color_bar, draw_grid
 
 ROOT = Path(__file__).resolve().parents[1]
 

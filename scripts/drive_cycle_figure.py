@@ -21,31 +21,19 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
-from lambda_cv import levels, on_test_step
-from param_vs_current import C_RATES, pulse_currents
 
-from battery_sandbox import data, fit_ecm
+from battery_sandbox import data
+from battery_sandbox.hppc_study import C_RATES, TEST_STEPS, lowest_pulse, pulse_currents
+from battery_sandbox.plots import GRID, INK, MUTED
 
 ROOT = Path(__file__).resolve().parents[1]
-TEST_STEPS = (5, 10, 20)
 TEMPS = (25, 10, 0, -10, -20)
 PROFILES = ("UDDS", "LA92", "NN", "US06", "HWFET")
 PROFILES += tuple(f"Cycle_{k}" for k in range(1, 5))
 #: The test step whose pulse limits set the mask for all steps.
 MASK_STEP = 20
-INK, MUTED, GRID = "#0b0b0b", "#52514e", "#e4e3df"
 #: Ordinal steps 250 / 450 / 650 of the dataviz blue ramp: finer step, lighter.
 STEP_COLOR = {5: "#86b6ef", 10: "#2a78d6", 20: "#104281"}
-
-
-def lowest_pulse(test_step: int) -> dict[tuple[int, float], float]:
-    """Lowest used pulse SOC, by temperature and C-rate."""
-    labeled = fit_ecm.label_pulses(
-        data.load_fit(), capacity_ah=data.load_manifest()["capacity_ah"][0]
-    )
-    used = levels(labeled).filter(on_test_step(test_step))
-    rows = used.group_by("temp_degc", "c_rate").agg(pl.col("soc").min()).iter_rows()
-    return {(t, c): soc for t, c, soc in rows}
 
 
 def in_data(

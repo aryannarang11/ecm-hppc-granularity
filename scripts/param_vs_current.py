@@ -18,14 +18,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 
-from battery_sandbox import data, fit_ecm
+from battery_sandbox.hppc_study import C_RATES, pulse_currents
+from battery_sandbox.plots import GRID, INK, MUTED
 
 ROOT = Path(__file__).resolve().parents[1]
-C_RATES = (0.5, 1.0, 1.9, 3.9)
 SOC_SHOWN = (0.2, 0.5, 0.9)
 PARAMS = ("R0", "R1", "R2", "tau1", "tau2")
 UNITS = {"R": ("mΩ", 1000), "t": ("s", 1)}
-INK, MUTED, GRID = "#0b0b0b", "#52514e", "#e4e3df"
 #: Categorical slots 1 to 5 of the dataviz default palette, with a marker each.
 TEMP_STYLE = {
     -20: ("#2a78d6", "o"),
@@ -35,19 +34,6 @@ TEMP_STYLE = {
     25: ("#e87ba4", "v"),
 }
 AXES = {"I": lambda i: i, "log I": np.log, "1/I": lambda i: 1 / i}
-
-
-def pulse_currents() -> dict[float, float]:
-    """Median |current| of the qualified pulse rows, by C-rate, in A."""
-    labeled = fit_ecm.label_pulses(
-        data.load_fit(), capacity_ah=data.load_manifest()["capacity_ah"][0]
-    )
-    rows = (
-        labeled.filter(pl.col("on") & pl.col("qualified"))
-        .group_by("c_rate")
-        .agg(pl.col("Current").abs().median())
-    )
-    return dict(rows.iter_rows())
 
 
 def stacked() -> np.ndarray:

@@ -43,10 +43,15 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-from lambda_cv import levels, on_test_step
-from param_vs_current import C_RATES, pulse_currents
 
 from battery_sandbox import data, fit_ecm
+from battery_sandbox.hppc_study import (
+    C_RATES,
+    levels,
+    load_luts,
+    on_test_step,
+    pulse_currents,
+)
 
 #: lambda_SOC by test step, from the cross-validation at 1 C.
 LAMBDA_SOC = {5: 3e-4, 10: 3e-3, 20: 1e-3}
@@ -57,16 +62,12 @@ NO_FACTOR_DIR = OUT_DIR / "no_step_down_factor"
 
 def fast_factor(windows: pl.DataFrame, c_rate: float, test_step: int) -> pl.Series:
     """log_fast_factor of each step-down row (see the module docstring)."""
-    step = "" if test_step == 5 else f"_s{test_step}"
-    luts = []
-    for c in C_RATES:
-        path = NO_FACTOR_DIR / f"{c:g}C{step}.pkl"
-        if not path.exists():
-            raise SystemExit(
-                f"{path} is missing: run the --no-step-down-factor fits first."
-            )
-        with open(path, "rb") as f:
-            luts.append(pickle.load(f)["lut"])
+    try:
+        luts = load_luts(test_step, NO_FACTOR_DIR)
+    except FileNotFoundError as error:
+        raise SystemExit(
+            f"{error}  Run the --no-step-down-factor fits first."
+        ) from None
     by_rate = pulse_currents()
     currents = np.array([by_rate[c] for c in C_RATES])
     soc = windows["soc"].to_numpy()

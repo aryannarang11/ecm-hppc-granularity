@@ -37,15 +37,12 @@ import numpy as np
 import polars as pl
 
 from battery_sandbox import data, fit_ecm
+from battery_sandbox.hppc_study import levels, on_test_step
 
 C_RATE = 1.0
 SOC_FOLDS = ("0", "1", "2", "3")
 TEMP_FOLDS = ("T-10", "T0", "T10")
 OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "cv"
-#: The protocol SOC levels of the 1 C pulses, in test order.  The measured
-#: SOC moves away from them (0.079 for 0.05), so a pulse gets its level from
-#: its place in the test, not from its SOC.
-TEST_LEVELS = (1.0, 0.95, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05)
 
 #: (lambda_SOC, lambda_T, fold, SOC node step in %): lambda_T on the
 #: temperature folds at lambda_SOC 3e-2, then lambda_SOC on the SOC folds at
@@ -91,35 +88,6 @@ def result_path(
     step = "" if soc_step == 1 else f"_n{soc_step}"
     step += "" if test_step == 5 else f"_s{test_step}"
     return OUT_DIR / f"soc{lambda_soc:.0e}_t{lambda_t:.0e}_f{fold}{step}.pkl"
-
-
-def levels(labeled: pl.DataFrame) -> pl.DataFrame:
-    """One row per qualified pulse at any C-rate, with its protocol ``level``.
-
-    The pulses of a test are numbered into pulse sets, in test order: a new
-    set starts where the SOC falls by more than 0.02 from the pulse before.
-    Set k is at TEST_LEVELS[k].
-    """
-    return (
-        labeled.filter(pl.col("pulse_id").is_not_null())
-        .group_by("temp_degc", "source_file", "pulse_id", "c_rate")
-        .agg(pl.col("soc").first(), pl.col("qualified").first())
-        .sort("source_file", "pulse_id")
-        .with_columns(
-            (pl.col("soc").diff() < -0.02)
-            .fill_null(False)
-            .cum_sum()
-            .over("source_file")
-            .replace_strict(dict(enumerate(TEST_LEVELS)))
-            .alias("level")
-        )
-        .filter(pl.col("qualified"))
-        .drop("qualified")
-    )
-
-
-def on_test_step(test_step: int) -> pl.Expr:
-    return (pl.col("level") * 100).round() % test_step == 0
 
 
 def folds(labeled: pl.DataFrame, test_step: int) -> pl.DataFrame:

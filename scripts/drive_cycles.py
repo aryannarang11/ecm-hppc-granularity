@@ -24,32 +24,25 @@ pulse SOC of the test step at that temperature (any C-rate).  Also writes
 data/drive/sim_s{TEST_STEP}.parquet with the simulated voltage of each row.
 """
 
-import pickle
 import sys
 from pathlib import Path
 
 import numpy as np
 import polars as pl
-from lambda_cv import levels, on_test_step
-from param_vs_current import C_RATES, pulse_currents
 
 from battery_sandbox import data, fit_ecm
+from battery_sandbox.hppc_study import (
+    C_RATES,
+    LOAD_A,
+    load_luts,
+    lowest_pulse,
+    pulse_currents,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "data" / "drive"
-#: A row with |Current| above this is a load row (rest rows log 0 A).
-LOAD_A = 0.05
 #: The pause log before a drive cycle must end at most this long before it.
 PAUSE_GAP_S = 10.0
-
-
-def load_luts(test_step: int) -> list[fit_ecm.Lut]:
-    step = "" if test_step == 5 else f"_s{test_step}"
-    luts = []
-    for c_rate in C_RATES:
-        with open(ROOT / "data" / "luts" / f"{c_rate:g}C{step}.pkl", "rb") as f:
-            luts.append(pickle.load(f)["lut"])
-    return luts
 
 
 def soc_at(curve: pl.DataFrame, v: float) -> float:
@@ -80,11 +73,10 @@ def pause_rest_voltage(source_file: str, start) -> float | None:
 
 def lowest_pulse_soc(test_step: int) -> dict[int, float]:
     """Lowest SOC of the pulses used at each temperature, any C-rate."""
-    labeled = fit_ecm.label_pulses(
-        data.load_fit(), capacity_ah=data.load_manifest()["capacity_ah"][0]
-    )
-    used = levels(labeled).filter(on_test_step(test_step))
-    return dict(used.group_by("temp_degc").agg(pl.col("soc").min()).iter_rows())
+    lowest = {}
+    for (temp, _), soc in lowest_pulse(test_step).items():
+        lowest[temp] = min(soc, lowest.get(temp, soc))
+    return lowest
 
 
 def score_step(
