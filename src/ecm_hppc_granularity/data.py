@@ -10,7 +10,7 @@ Two processed files are created:
 2. validation.parquet: contains the drive-cycle files, which are held out for validation.
 
 To create these processed files, run the following command:
-    uv run python -m battery_sandbox.data
+    uv run python -m ecm_hppc_granularity.data
 
 See ``data/README.md`` for the expected layout of the dataset.
 """
@@ -464,7 +464,7 @@ def _read(name: str, out_dir: Path | None) -> pl.DataFrame:
     path = (out_dir if out_dir is not None else processed_root()) / name
     if not path.is_file():
         raise FileNotFoundError(
-            f"{path} not found; build it with 'uv run python -m battery_sandbox.data'"
+            f"{path} not found; build it with 'uv run python -m ecm_hppc_granularity.data'"
         )
     return pl.read_parquet(path)
 

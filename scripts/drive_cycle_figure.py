@@ -22,9 +22,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 
-from battery_sandbox import data
-from battery_sandbox.hppc_study import C_RATES, TEST_STEPS, lowest_pulse, pulse_currents
-from battery_sandbox.plots import GRID, INK, MUTED
+from ecm_hppc_granularity import data
+from ecm_hppc_granularity.hppc_study import (
+    C_RATES,
+    TEST_STEPS,
+    lowest_pulse,
+    pulse_currents,
+)
+from ecm_hppc_granularity.plots import GRID, INK, MUTED
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPS = (25, 10, 0, -10, -20)

@@ -38,7 +38,7 @@ data/
 These can be created using:
 
 ```bash
-uv run python -m battery_sandbox.data
+uv run python -m ecm_hppc_granularity.data
 ```
 
 | File | Rows | Contents |
@@ -61,8 +61,10 @@ significantly enough to considerably reduce the reference capacity.
 ## Notes from the dataset README
 
 - The five-pulse HPPC data includes pulses at 0.5, 1, 2, 4 and 6C, at 100, 95, 90, ... 10, 5, 0% SOC. The logged file holds the pulses
-  only. The discharges between pulses are in the companion `dis5_10p` files,
-  which this project does not use.
+  only. The discharges between pulses (0.87 A step-downs) are in the
+  companion `dis5_10p` files. The LUT fit uses them as extra windows
+  (`data.step_down_logs`, see `reports/lut_fits.md`). They are not in
+  `fit.parquet`.
 - Drive cycles are logged at a 0.1 s time step. Charges and pauses are logged
   more slowly.
 - Below 10 degC the drive cycles include no regen, and they stop early: 80 %

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import polars as pl
 
-from battery_sandbox import data, fit_ecm
+from ecm_hppc_granularity import data, fit_ecm
 
 #: The protocol SOC levels of the pulse sets, in test order.  The measured
 #: SOC moves away from them (0.079 for 0.05), so a pulse gets its level from

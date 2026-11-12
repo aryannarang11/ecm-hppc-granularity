@@ -36,8 +36,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from battery_sandbox import data, fit_ecm
-from battery_sandbox.hppc_study import levels, on_test_step
+from ecm_hppc_granularity import data, fit_ecm
+from ecm_hppc_granularity.hppc_study import levels, on_test_step
 
 C_RATE = 1.0
 SOC_FOLDS = ("0", "1", "2", "3")

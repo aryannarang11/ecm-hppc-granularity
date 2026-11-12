@@ -7,7 +7,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from battery_sandbox import data, fit_ecm
+from ecm_hppc_granularity import data, fit_ecm
 
 
 @pytest.fixture(scope="session")

@@ -67,11 +67,3 @@ Kollmeyer Panasonic 18650PF dataset (UW-Madison, public, Mendeley DOI
   and LUT literature, plus a sensitivity-analysis paper on which ECM
   parameters matter most. Worth a deeper literature check before writing
   the README, since open web search doesn't reach paywalled IEEE papers.
-
-
-
-  # things to fix (9/23)
-  1. remove single line load functions and replace with summary file creation for fit and validation dfs
-  2. use pytest fixture maybe?
-  3. add explanations to holdout length = 46
-  4. move data to data/raw/ folder, make 25C data folder in the same format as others, update all code to match these changes

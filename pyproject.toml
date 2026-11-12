@@ -1,7 +1,7 @@
 [project]
-name = "battery-sandbox"
+name = "ecm-hppc-granularity"
 version = "0.1.0"
-description = "Add your description here"
+description = "ECM parameterization and the impact of HPPC granularity on model accuracy"
 readme = "README.md"
 authors = [
     { name = "Aryan Narang", email = "196286705+aryannarang11@users.noreply.github.com" }

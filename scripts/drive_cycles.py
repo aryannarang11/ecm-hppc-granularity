@@ -30,8 +30,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from battery_sandbox import data, fit_ecm
-from battery_sandbox.hppc_study import (
+from ecm_hppc_granularity import data, fit_ecm
+from ecm_hppc_granularity.hppc_study import (
     C_RATES,
     LOAD_A,
     load_luts,

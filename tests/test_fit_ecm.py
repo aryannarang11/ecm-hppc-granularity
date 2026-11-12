@@ -13,7 +13,7 @@ import polars as pl
 import pytest
 from scipy.integrate import solve_ivp
 
-from battery_sandbox import fit_ecm
+from ecm_hppc_granularity import fit_ecm
 
 
 def _synthetic_log(

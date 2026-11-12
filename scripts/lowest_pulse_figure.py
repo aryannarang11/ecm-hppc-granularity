@@ -14,8 +14,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from battery_sandbox.hppc_study import C_RATES, TEST_STEPS, lowest_pulse
-from battery_sandbox.plots import MUTED, TEMP_ORDER, color_bar, draw_grid
+from ecm_hppc_granularity.hppc_study import C_RATES, TEST_STEPS, lowest_pulse
+from ecm_hppc_granularity.plots import MUTED, TEMP_ORDER, color_bar, draw_grid
 
 ROOT = Path(__file__).resolve().parents[1]
 

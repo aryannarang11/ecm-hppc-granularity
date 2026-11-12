@@ -18,8 +18,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 
-from battery_sandbox.hppc_study import C_RATES, pulse_currents
-from battery_sandbox.plots import GRID, INK, MUTED
+from ecm_hppc_granularity.hppc_study import C_RATES, pulse_currents
+from ecm_hppc_granularity.plots import GRID, INK, MUTED
 
 ROOT = Path(__file__).resolve().parents[1]
 SOC_SHOWN = (0.2, 0.5, 0.9)
