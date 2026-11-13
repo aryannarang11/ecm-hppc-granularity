@@ -2,9 +2,9 @@
 
 Usage: python scripts/lowest_pulse_figure.py
 
-Writes reports/figures/lowest_pulse_soc.png: one grid per test step, rows by
+Writes reports/figures/lowest_pulse_soc.png: one grid per granularity, rows by
 C-rate, columns by temperature.  Each cell is the lowest SOC of the pulses
-that the fit of that C-rate and test step uses at that temperature.  The fit
+that the fit of that C-rate and granularity uses at that temperature.  The fit
 uses only the step-downs that end at or above that SOC, so it is the lowest
 SOC with any data in the LUT.
 """
@@ -27,7 +27,9 @@ def main() -> None:
         grid = np.array(
             [[lowest.get((t, c), np.nan) for t in TEMP_ORDER] for c in C_RATES]
         )
-        image = draw_grid(ax, grid, [f"{c:g} C" for c in C_RATES], f"{step} % step")
+        image = draw_grid(
+            ax, grid, [f"{c:g} C" for c in C_RATES], f"{step} % granularity"
+        )
     color_bar(fig, image, axes, "lowest pulse SOC")
     fig.suptitle(
         "Lowest SOC with data in each LUT (pulses; the step-downs stop at the "

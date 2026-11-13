@@ -1,14 +1,14 @@
-"""The drive-cycle error of each profile, by test step: the main study figure.
+"""The drive-cycle error of each profile, by HPPC granularity: the main study figure.
 
 Usage: python scripts/drive_cycle_figure.py
 
 Reads data/drive/scores_s5.parquet and sim_s{5,10,20}.parquet (from
 drive_cycles.py) and writes reports/figures/drive_cycle_errors.png: one panel
-per temperature, one bar group per profile, one bar per test step.
+per temperature, one bar group per profile, one bar per granularity.
 
 Each bar has two parts.  The solid part is the RMS error over the rows inside
 the data: the LUTs that the row uses (at its current, as in drive_cycles.py)
-have pulses at or below its SOC.  The limits are those of the 20 % step, the
+have pulses at or below its SOC.  The limits are those of the 20 % granularity, the
 highest, for all three steps, so all steps get scores on the same rows.  The
 hatched part goes up to the RMS error over the whole cycle.
 
@@ -147,7 +147,7 @@ def main() -> None:
                 color=STEP_COLOR[step],
                 edgecolor=STEP_COLOR[step],  # the same outline as the hatched part
                 lw=0.8,
-                label=f"{step} % step",
+                label=f"{step} % granularity",
             )
             # The whole-cycle error, as a hatched extension (or a line, if lower).
             ax.bar(
@@ -187,8 +187,8 @@ def main() -> None:
     )
     axes[-1].set_xticks(x, PROFILES)
     fig.suptitle(
-        "Drive-cycle voltage error by HPPC test step.  Solid: rows inside the pulse "
-        "data of the 20 % step LUTs.  Hatched: up to the whole cycle\n"
+        "Drive-cycle voltage error by HPPC granularity.  Solid: rows inside the pulse "
+        "data of the 20 % granularity LUTs.\nHatched: up to the whole cycle "
         "(a white line in the bar: the whole cycle is lower).",
         x=0.01,
         ha="left",

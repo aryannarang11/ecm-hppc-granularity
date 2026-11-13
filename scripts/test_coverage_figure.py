@@ -7,7 +7,7 @@ lowest_pulse_soc.png: rows by C-rate, columns by temperature.  Each cell is
 the lowest SOC of any pulse that the test tried at that C-rate, also the
 pulses that hit the 2.5 V limit and that the fit cannot use.  The last row is
 the lowest SOC that the test reached at any current (HPPC and step-down
-logs).  No test step and no fit.
+logs).  No granularity and no fit.
 
 SOC = 1 + Ah / capacity (C/20), with Ah from the shared counter, which is 0
 at the start of each test.
