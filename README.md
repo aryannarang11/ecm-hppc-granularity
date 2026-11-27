@@ -14,13 +14,13 @@ This repository fits a Thevenin equivalent circuit model (ECM) with two RC pairs
 - **Granularity study:** the HPPC test has pulse levels at 100, 95, 90, 80, …, 30, 25, 20, 15, 10 and 5 % SOC, so its smallest SOC spacing is 5 %. The 5 % case uses all of these levels. The 10 % and 20 % cases use only the levels with a 10 % or 20 % spacing: 100, 90, 80, … % and 100, 80, 60, 40, 20 %. Each case also uses the step-down discharges after its own pulse levels. All three cases use the same fit method, with the SOC smoothing weight tuned for each case.
 - **Validation:** 44 held-out drive-cycle logs (the dataset has 46, but 2 have no rest data before them).
 
-Section reports: [LUT fits](reports/lut_fits.md),
-[smoothing weights](reports/lambda_tuning.md),
-[granularity](reports/test_step.md).
+## ECM Results
+
+The 5 % ECM has a mean RMS voltage error of 23 mV at 25 °C and 29 mV at 10 °C, which increases to 114 mV at −20 °C. See [Drive-cycle accuracy](reports/ecm_parameterization.md#drive-cycle-accuracy).
 
 ## HPPC Granularity Study Results
 
-When we consider the SOC range covered by all three cases (solid bars in the figure below), the granularity has no significant impact on the RMS error at 10 and 25 °C (within 2 mV). Over the entire cycle, the 20 % case is 6–11 mV worse on average, and up to 36 mV on single profiles. This is because the 5 % case has pulses below the lowest pulse SOC of the 10 % and 20 % cases. At 0 °C and below, the granularity impact is smaller than the model error itself, possibly because of the nonlinear cell response at low temperature and the difference between the core and surface temperature of the cell. At these temperatures, the 10 % and 20 % cases are even a little better. The smoothing weight is different for each case, and this can be the cause.
+When we consider the SOC range covered by all three cases (solid bars in the figure below), the granularity has no significant impact on the RMS error at 10 and 25 °C (within 2 mV). Over the entire cycle, the 20 % case is 6–11 mV worse on average, and up to 36 mV on single profiles. This is because the 5 % case has pulses below the lowest pulse SOC of the 20 % case. At 0 °C and below, the granularity impact is smaller than the model error itself, possibly because of the nonlinear cell response at low temperature and the difference between the core and surface temperature of the cell (see the [limitations](reports/ecm_parameterization.md#limitations) in the ECM write-up). At these temperatures, the 10 % and 20 % cases are even a little better. The smoothing weight is different for each case, and this can be the cause.
 
 ![Drive-cycle error by HPPC granularity](reports/figures/drive_cycle_errors.png)
 
@@ -44,6 +44,15 @@ uv sync
 uv run python -m ecm_hppc_granularity.data          # build data/processed/ (needs data/raw/)
 ```
 
+Optional: run the smoothing-weight cross-validation and plot its scores. The
+chosen weights are already set in `scripts/fit_luts.py`, so this step is only
+needed to check them. The grid has many fits, so it takes a long time.
+
+```bash
+uv run python scripts/lambda_cv.py
+uv run python scripts/lambda_cv_report.py
+```
+
 Fit the LUTs (two passes per granularity; each fit takes up to 7 min and
 about 6 GB, so run them one at a time):
 
@@ -59,6 +68,8 @@ Score and plot:
 ```bash
 uv run python scripts/drive_cycles.py 5 10 20
 uv run python scripts/drive_cycle_figure.py
+uv run python scripts/lut_param_figures.py
+uv run python scripts/param_vs_current.py
 uv run python scripts/lowest_pulse_figure.py
 uv run python scripts/test_coverage_figure.py
 uv run python scripts/voltage_figures.py
@@ -77,6 +88,6 @@ uv run pytest
 | `src/ecm_hppc_granularity/` | The package: data loading, ECM fit, shared study code, plot style |
 | `scripts/` | The study steps: fit the LUTs, score the drive cycles, make the figures |
 | `tests/` | Unit tests, and a test that holds the drive-cycle score |
-| `reports/` | The write-up, the section reports and the figures |
+| `reports/` | The two write-ups and their figures |
 | `data/` | Raw and processed data (not in git, see `data/README.md`) |
-| `.github/workflows/` | CI: Ruff and pytest on each pull request |
+| `.github/workflows/` | CI: Ruff and pytest on each pull request and each push to `main` |

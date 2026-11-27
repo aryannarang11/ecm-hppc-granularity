@@ -9,8 +9,9 @@ import numpy as np
 import polars as pl
 from scipy.sparse import coo_matrix
 
-#: SOC nodes of a fitted LUT: 0 to 1 in 5 % steps.  1 % steps gave the same
-#: cross-validation error (reports/lambda_tuning.md).
+#: SOC nodes of a fitted LUT: 0 to 1 in 5 % steps.  At 1 C, 1/2/5 % node steps
+#: gave the same cross-validation error at their best lambda_SOC (3e-2/3e-3/3e-4:
+#: 8.4/8.2/8.1 mV), and 5 % is close to a real BMS table.
 SOC_NODES = np.linspace(0.0, 1.0, 21)
 
 #: Temperature nodes of a fitted LUT, in degC: the 5 HPPC test temperatures.

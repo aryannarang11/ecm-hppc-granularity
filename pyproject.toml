@@ -3,6 +3,8 @@ name = "ecm-hppc-granularity"
 version = "0.1.0"
 description = "ECM parameterization and the impact of HPPC granularity on model accuracy"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Aryan Narang", email = "196286705+aryannarang11@users.noreply.github.com" }
 ]
@@ -12,7 +14,6 @@ dependencies = [
     "matplotlib>=3.11.1",
     "numpy>=2.5.3",
     "polars>=1.44.1",
-    "pybamm>=26.8.0.0",
     "scipy>=1.18.1",
 ]
 

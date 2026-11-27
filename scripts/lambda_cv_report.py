@@ -1,7 +1,7 @@
 """Scores of the lambda cross-validation, as tables and two plots.
 
-reports/figures/lambda_cv.png: lambda_SOC and lambda_T, all test levels.
-reports/figures/test_step_cv.png: lambda_SOC for each HPPC test step.
+reports/figures/lambda_cv.png: lambda_SOC and lambda_T, 5 % granularity.
+reports/figures/granularity_cv.png: lambda_SOC for each HPPC granularity.
 
 Reads data/cv/*.pkl from scripts/lambda_cv.py.  Score = sqrt(mean over the
 removed pulses of (MSE_pulse + MSE_rest) / 2): each pulse counts once, and its
@@ -19,14 +19,15 @@ from matplotlib.ticker import FixedLocator, NullFormatter, NullLocator, ScalarFo
 
 ROOT = Path(__file__).resolve().parents[1]
 CHOSEN_SOC, CHOSEN_T, CHOSEN_STEP = 3e-4, 5e-4, 5
-#: Chosen lambda_SOC by test step (5 = all levels), as in scripts/fit_luts.py.
-CHOSEN_SOC_BY_TEST_STEP = {5: 3e-4, 10: 3e-3, 20: 1e-3}
-#: Folds by kind; at the 20 % test step fold 3 is empty.
+#: Chosen lambda_SOC by granularity (SOC % between pulse levels), as in
+#: scripts/fit_luts.py.  The CV runs store the granularity as "test_step".
+CHOSEN_SOC_BY_GRANULARITY = {5: 3e-4, 10: 3e-3, 20: 1e-3}
+#: Folds by kind; at 20 % granularity fold 3 is empty.
 N_FOLDS = {"soc": 4, "temp": 3, "soc20": 3}
 INK, MUTED, GRID, SERIES = "#0b0b0b", "#52514e", "#e4e3df", "#2a78d6"
 #: Categorical slots 1 to 3 of the dataviz default palette, with a marker each.
-TEST_STEP_STYLE = {
-    5: ("all levels", "#2a78d6", "o"),
+GRANULARITY_STYLE = {
+    5: ("5 %", "#2a78d6", "o"),
     10: ("10 %", "#eb6834", "s"),
     20: ("20 %", "#1baf7a", "^"),
 }
@@ -95,15 +96,15 @@ def style_axis(ax: plt.Axes, values: pl.Series) -> None:
     ax.tick_params(colors=MUTED)
 
 
-def plot_test_steps(soc: pl.DataFrame, out: Path) -> None:
-    """lambda_SOC score curves of all test steps on one axis, chosen values ringed."""
+def plot_granularities(soc: pl.DataFrame, out: Path) -> None:
+    """lambda_SOC score curves of all granularities on one axis, chosen values ringed."""
     fig, ax = plt.subplots(figsize=(7, 4.5))
     curves = {
         step: scores(soc.filter(pl.col("test_step") == step), "lambda_soc")
-        for step in TEST_STEP_STYLE
+        for step in GRANULARITY_STYLE
     }
     for step, s in curves.items():
-        name, color, marker = TEST_STEP_STYLE[step]
+        name, color, marker = GRANULARITY_STYLE[step]
         ax.plot(
             s["lambda_soc"],
             s["score_mv"],
@@ -116,7 +117,7 @@ def plot_test_steps(soc: pl.DataFrame, out: Path) -> None:
             zorder=3,
             label=f"{name} ({s['pulses'].max()} removed pulses)",
         )
-        c = s.filter(pl.col("lambda_soc") == CHOSEN_SOC_BY_TEST_STEP[step])
+        c = s.filter(pl.col("lambda_soc") == CHOSEN_SOC_BY_GRANULARITY[step])
         x, y = c["lambda_soc"][0], c["score_mv"][0]
         ax.plot(x, y, "o", ms=14, mfc="none", mec=INK, mew=1.5, zorder=4)
         ax.annotate(
@@ -135,7 +136,7 @@ def plot_test_steps(soc: pl.DataFrame, out: Path) -> None:
     ax.set_xlabel(r"$\lambda_{SOC}$", color=INK)
     ax.set_ylabel("Score on removed pulses (mV, log)", color=INK)
     ax.set_title(
-        f"SOC folds by test step, $\\lambda_T$ = {CHOSEN_T:g}; ring = chosen",
+        f"SOC folds by granularity, $\\lambda_T$ = {CHOSEN_T:g}; ring = chosen",
         color=INK,
         fontsize=11,
         loc="left",
@@ -251,7 +252,7 @@ def main() -> None:
         ],
         ROOT / "reports" / "figures" / "lambda_cv.png",
     )
-    plot_test_steps(all_steps, ROOT / "reports" / "figures" / "test_step_cv.png")
+    plot_granularities(all_steps, ROOT / "reports" / "figures" / "granularity_cv.png")
 
 
 if __name__ == "__main__":

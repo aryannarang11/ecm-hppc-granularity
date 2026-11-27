@@ -52,8 +52,8 @@ OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "cv"
 #: nodes), and lambda_T about step times more weakly (it is summed over the
 #: SOC nodes), so lambda_T is scaled by the step.  An earlier, wider
 #: lambda_SOC search used the earlier tau bounds; its results are in
-#: data/cv/old_tau_bounds/ (see reports/lambda_tuning.md).  Then the 10 %
-#: and 20 % test steps at 5 % nodes and the chosen lambda_T.  At 20 % a test
+#: data/cv/old_tau_bounds/.  Then the 10 %
+#: and 20 % granularities at 5 % nodes and the chosen lambda_T.  At 20 % a test
 #: has at most 3 inner levels, so fold 3 is empty.
 GRID = [
     (*run, 5)

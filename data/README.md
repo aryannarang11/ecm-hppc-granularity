@@ -63,7 +63,7 @@ significantly enough to considerably reduce the reference capacity.
 - The five-pulse HPPC data includes pulses at 0.5, 1, 2, 4 and 6C, at 100, 95, 90, ... 10, 5, 0% SOC. The logged file holds the pulses
   only. The discharges between pulses (0.87 A step-downs) are in the
   companion `dis5_10p` files. The LUT fit uses them as extra windows
-  (`data.step_down_logs`, see `reports/lut_fits.md`). They are not in
+  (`data.step_down_logs`, see `reports/ecm_parameterization.md`). They are not in
   `fit.parquet`.
 - Drive cycles are logged at a 0.1 s time step. Charges and pauses are logged
   more slowly.

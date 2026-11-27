@@ -59,8 +59,10 @@ def main() -> None:
     fig.text(
         0.01,
         -0.04,
-        "Raw HPPC logs.  Pulse rows: every pulse the test ran, also the ones cut\n"
-        "short at 2.5 V.  Test row: the end of the test, at 2.5 V.",
+        "Pulse cells: the lowest SOC of all pulses that the test ran at that "
+        "C-rate, including pulses that\n"
+        "the fit does not use (cut short at 2.5 V, without the full 20 min rest).\n"
+        "Test cells: the SOC at the end of the test (2.5 V).",
         ha="left",
         va="top",
         color=MUTED,

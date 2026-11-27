@@ -1,6 +1,7 @@
 """Fit the final LUT of one C-rate, with its qualified pulses and the step-downs.
 
 Usage: python scripts/fit_luts.py C_RATE [TEST_STEP] [--no-step-down-factor]
+       [--lambda-t VALUE]
 
 TEST_STEP is the HPPC test step in percent (5 = all levels, as tested; 10;
 20): only the pulses at the levels on that step are used.  The step-down
@@ -31,8 +32,12 @@ So the LUTs take two passes per test step:
 2. Without the flag: the shift comes from those four LUTs.  Writes
    data/luts/.
 
+``--lambda-t VALUE`` replaces lambda_T, to check how much the parameters
+depend on it.  The LUT then goes to data/luts/lambda_t_check/{VALUE}/, so it
+does not replace a final LUT.
+
 Uses the smoothing weights from the cross-validation
-(reports/lambda_tuning.md).  Writes {C_RATE}C.pkl (with _s{TEST_STEP}
+(reports/ecm_parameterization.md#smoothing).  Writes {C_RATE}C.pkl (with _s{TEST_STEP}
 added when the step is not 5 %): the Lut and the FitDiagnostics.  One fit peaks at about 6 GB, so fit one LUT at a time.
 """
 
@@ -144,7 +149,9 @@ def step_downs(
     return windows.with_columns(fast_factor(windows, c_rate, test_step))
 
 
-def main(c_rate: float, test_step: int, factor: bool) -> None:
+def main(
+    c_rate: float, test_step: int, factor: bool, lambda_t: float = LAMBDA_T
+) -> None:
     frame = data.load_fit()
     labeled = fit_ecm.label_pulses(
         frame, capacity_ah=data.load_manifest()["capacity_ah"][0]
@@ -164,10 +171,12 @@ def main(c_rate: float, test_step: int, factor: bool) -> None:
     )
     start = time.time()
     lut, diag = fit_ecm.fit_lut(
-        labeled, data.c20_ocv_curve(), c_rate, LAMBDA_SOC[test_step], LAMBDA_T
+        labeled, data.c20_ocv_curve(), c_rate, LAMBDA_SOC[test_step], lambda_t
     )
     fit_s = time.time() - start
     out_dir = OUT_DIR if factor else NO_FACTOR_DIR
+    if lambda_t != LAMBDA_T:
+        out_dir = OUT_DIR / "lambda_t_check" / f"{lambda_t:g}"
     out_dir.mkdir(parents=True, exist_ok=True)
     step = "" if test_step == 5 else f"_s{test_step}"
     with open(out_dir / f"{c_rate:g}C{step}.pkl", "wb") as f:
@@ -187,4 +196,14 @@ def main(c_rate: float, test_step: int, factor: bool) -> None:
 if __name__ == "__main__":
     flag = "--no-step-down-factor"
     args = [a for a in sys.argv[1:] if a != flag]
-    main(float(args[0]), int(args[1]) if len(args) > 1 else 5, flag not in sys.argv)
+    lambda_t = LAMBDA_T
+    if "--lambda-t" in args:
+        k = args.index("--lambda-t")
+        lambda_t = float(args[k + 1])
+        del args[k : k + 2]
+    main(
+        float(args[0]),
+        int(args[1]) if len(args) > 1 else 5,
+        flag not in sys.argv,
+        lambda_t,
+    )

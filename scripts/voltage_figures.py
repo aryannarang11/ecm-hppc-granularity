@@ -5,7 +5,9 @@ Usage: python scripts/voltage_figures.py
 Reads data/drive/sim_s5.parquet and scores_s5.parquet (from drive_cycles.py)
 and writes reports/figures/voltage_{TEMP}degC.png: one figure per
 temperature, one panel per profile.  At 25 degC the highway cycle is in two
-files (HWFTa, HWFTb); its panel shows them one after the other.  Rows are
+files (HWFTa, HWFTb), two separate tests 13.5 h apart.  Its panel shows them
+side by side, with a dashed line between them, and each has its own
+time axis from 0.  Rows are
 plotted every PLOT_EVERY rows (0.1 s logging), which does not change the
 look at this scale.
 """
@@ -13,6 +15,7 @@ look at this scale.
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import numpy as np
 import polars as pl
 
 from ecm_hppc_granularity import data
@@ -80,9 +83,30 @@ def main() -> None:
                     color=MUTED,
                 )
                 continue
-            offset_h, rms = 0.0, []
-            for (_,), log in part.group_by("source_file", maintain_order=True):
-                t_h = (log["Time"] - log["Time"][0]) / 3600 + offset_h
+            offset_h, rms, ticks, labels = 0.0, [], [], []
+            logs = part.group_by("source_file", maintain_order=True)
+            n_logs = part["source_file"].n_unique()
+            for k, ((_,), log) in enumerate(logs):
+                if k:
+                    ax.axvline(offset_h, color=MUTED, lw=1, ls="--")
+                own_h = (log["Time"] - log["Time"][0]) / 3600
+                t_h = own_h + offset_h
+                hours = np.arange(0, own_h[-1] + 1e-9)
+                if k < n_logs - 1:  # no tick label next to the next log's 0
+                    hours = hours[hours < own_h[-1] - 0.3]
+                ticks += list(hours + offset_h)
+                labels += [f"{h:g}" for h in hours]
+                if n_logs > 1:
+                    ax.text(
+                        offset_h + 0.9 * own_h[-1],
+                        0.95,
+                        f"{profile}{'ab'[k]}",
+                        transform=ax.get_xaxis_transform(),
+                        ha="right",
+                        va="top",
+                        color=MUTED,
+                        fontsize=9,
+                    )
                 every = slice(None, None, PLOT_EVERY)
                 ax.plot(t_h[every], log["Voltage"][every], color=INK, lw=0.8)
                 ax.plot(
@@ -90,9 +114,11 @@ def main() -> None:
                 )
                 offset_h = t_h[-1]
                 rms.append(f"{log['rms_mv'][0]:.1f}")
-            ax.set_title(f"{profile}: RMS {' / '.join(rms)} mV", color=INK, fontsize=10)
+            ax.set_xticks(ticks, labels)
+            name = f"{profile}a/b" if n_logs > 1 else profile
+            ax.set_title(f"{name}: RMS {' / '.join(rms)} mV", color=INK, fontsize=10)
         for ax in axes[-1]:
-            ax.set_xlabel("time (h)", color=INK, fontsize=9)
+            ax.set_xlabel("time in each log (h)", color=INK, fontsize=9)
         for ax in axes[:, 0]:
             ax.set_ylabel("voltage (V)", color=INK, fontsize=9)
         axes[0, 0].plot([], [], color=INK, label="measured")

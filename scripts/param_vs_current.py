@@ -4,7 +4,8 @@ Usage: python scripts/param_vs_current.py
 
 Reads the all-levels LUTs (data/luts/{C_RATE}C.pkl) and writes
 reports/figures/param_vs_current.png: R0, R1, R2, tau1, tau2 against the
-measured pulse current, at three SOC nodes, one line per temperature node.
+pulse C-rate, at three SOC nodes, one line per temperature node.  The C-rates
+are placed at their measured pulse currents, on a log axis.
 
 Also prints a check of three current axes for the interpolation (the log
 parameter is linear in I, in log I or in 1/I): each inner current is removed
@@ -17,6 +18,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
+from matplotlib.ticker import LogLocator, NullFormatter, NullLocator
 
 from ecm_hppc_granularity.hppc_study import C_RATES, pulse_currents
 from ecm_hppc_granularity.plots import GRID, INK, MUTED
@@ -99,8 +101,10 @@ def plot(params, temps, socs, current, out: Path) -> None:
                 )
             ax.set_yscale("log")
             ax.set_xscale("log")
-            ax.set_xticks(current, [f"{i:.1f}" for i in current])
-            ax.minorticks_off()
+            ax.set_xticks(current, [f"{c:g} C" for c in C_RATES])
+            ax.xaxis.set_minor_locator(NullLocator())
+            ax.yaxis.set_minor_locator(LogLocator(subs=np.arange(2, 10), numticks=100))
+            ax.yaxis.set_minor_formatter(NullFormatter())
             ax.grid(True, color=GRID, lw=0.8)
             ax.set_axisbelow(True)
             for side in ("top", "right"):
@@ -114,10 +118,10 @@ def plot(params, temps, socs, current, out: Path) -> None:
             if col == 0:
                 ax.set_ylabel(f"SOC {socs[s]:g}", color=INK)
             if row == len(SOC_SHOWN) - 1:
-                ax.set_xlabel("pulse current (A, log)", color=INK)
+                ax.set_xlabel("pulse C-rate (log)", color=INK)
     axes[0, -1].legend(frameon=False, labelcolor=INK, fontsize=9, loc="best")
     fig.suptitle(
-        "All-levels LUTs: node values against the pulse current (no -20 °C at 3.9 C)",
+        "5 % granularity LUTs: node values against the pulse C-rate (no -20 °C at 3.9 C)",
         x=0.01,
         ha="left",
         color=MUTED,
