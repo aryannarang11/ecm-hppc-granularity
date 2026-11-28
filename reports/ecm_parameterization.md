@@ -67,11 +67,11 @@ The unknowns of each fit are:
 
 The cost function is
 
-$$
+```math
 J = \frac{1}{2}\sum_{\text{windows}} \sum_{\text{steps}} \frac{1}{N_{\text{step}}} \sum_{n \in \text{step}} \left( V_n^{\text{model}} - V_n^{\text{meas}} \right)^2
 + \frac{\lambda_{SOC}}{2} \sum \left( \Delta^2_{SOC} \ln p \right)^2
 + \frac{\lambda_T}{2} \sum \left( \Delta^2_{1/T} \ln p \right)^2
-$$
+```
 
 - **Voltage error:** excluding the first row, which is a rest data point that sets the OCV, each window has two steps: an active current step (the pulse or the step-down) and the rest step after it. $N_{\text{step}}$ is the number of rows in a step. So each step adds its mean squared error, and each window has the same weight, regardless of the number of rows it has.
 - **Smoothing:** $\Delta^2_{SOC}$ and $\Delta^2_{1/T}$ are the second derivatives of ln(p) along SOC and along 1/T, each normalized by the mean node spacing along its axis. The SOC spacing is constant, so $\Delta^2_{SOC}$ becomes a simple second difference. Both penalties apply to all five parameters at all nodes, even where there is no data (see [Smoothing](#smoothing)).
