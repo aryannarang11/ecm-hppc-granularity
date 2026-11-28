@@ -6,11 +6,12 @@ be used to fit and validate an R02RC ECM. This module locates the datafiles,
 loads the important files into dataframes, adds an SOC column, and writes them
 into appended parquet files.
 Two processed files are created:
-1. fit.parquet: contains the HPPC pulse files, which are used to fit the ECM
+1. fit.parquet: contains the HPPC pulse files (pulses and rests, no step-downs),
+   which are used to fit the ECM
 2. validation.parquet: contains the drive-cycle files, which are held out for validation.
 
 To create these processed files, run the following command:
-    uv run python -m battery_sandbox.data
+    uv run python -m ecm_hppc_granularity.data
 
 See ``data/README.md`` for the expected layout of the dataset.
 """
@@ -36,7 +37,9 @@ MANIFEST_FILE = "manifest.parquet"
 #: derived ``soc`` column.  ``TimeStamp`` is dropped: it resolves
 #: to one second, the logs sample at 0.1 s, and ``Time`` already orders rows
 #: within a log.  The one useful part of it, the start of each test, survives
-#: per file in the manifest.
+#: per file in the manifest.  ``Chamber_Temp_degC`` is dropped too: the logger
+#: recorded it only at 25 degC and in some -10 degC logs, and it is NaN
+#: everywhere else.  ``temp_degc`` gives the chamber setpoint for every row.
 MEASUREMENT_COLUMNS = (
     "Time",
     "Voltage",
@@ -45,7 +48,6 @@ MEASUREMENT_COLUMNS = (
     "Wh",
     "Power",
     "Battery_Temp_degC",
-    "Chamber_Temp_degC",
 )
 
 #: The Digatron logger writes a non-padded 12-hour stamp, "3/11/2017 8:47:03 AM".
@@ -169,6 +171,30 @@ def hppc_files(root: Path | None = None) -> dict[int, Path]:
     return files
 
 
+def step_down_logs(root: Path | None = None) -> dict[int, pl.DataFrame]:
+    """Map each temperature to the "dis5_10p" log beside its HPPC log.
+
+    That log holds the step-down discharges between the HPPC pulse sets, at
+    0.87 A, and the rest after each (rows every 60 s, then every 300 s).  Its
+    ``Time`` is moved onto the HPPC log's ``Time``, by the start stamps (to
+    1 s).  The two logs share one Ah counter.
+    """
+    logs = {}
+    for temp, hppc in hppc_files(root).items():
+        hits = sorted(hppc.parent.glob("*dis5_10p.mat"))
+        if len(hits) != 1:
+            raise RuntimeError(
+                f"expected one step-down log at {temp} degC, found {len(hits)}: {hits}"
+            )
+        log = load_mat(hits[0])
+        start = _start_timestamp(log) - _start_timestamp(load_mat(hppc))
+        offset_s = start.total_seconds()
+        logs[temp] = log.select(
+            pl.col("Time") + offset_s, *(pl.col(c) for c in MEASUREMENT_COLUMNS[1:])
+        )
+    return logs
+
+
 def drive_cycle_files(
     root: Path | None = None, *, include_mixed: bool = True
 ) -> dict[tuple[int, str], Path]:
@@ -237,18 +263,8 @@ def _start_timestamp(frame: pl.DataFrame) -> datetime | None:
         return None
 
 
-def c20_capacity_ah(root: Path | None = None) -> float:
-    """Return the cell capacity in Ah, from the C/20 discharge at 25 degC.
-
-    A C/20 discharge is slow enough that almost no capacity is lost to
-    resistance, so it is the closest the dataset gets to the true capacity.
-    It measures 2.9949 Ah, from 4.17 V to the 2.5 V cut-off.
-
-    Timing caveat: the dataset README places a C/20 test right after break-in,
-    but the file in this download ran on 8-10 May 2017.  That is after all the
-    25 and 10 degC testing, and before 0, -10 and -20 degC.  The cell aged over
-    the campaign, so this one value slightly understates the capacity for the
-    March tests and slightly overstates it for the June tests.
+def c20_discharge(root: Path | None = None) -> pl.DataFrame:
+    """Return the discharge rows of the C/20 test at 25 degC.
 
     Raises:
         FileNotFoundError: if there is not exactly one C/20 log at 25 degC.
@@ -268,8 +284,43 @@ def c20_capacity_ah(root: Path | None = None) -> float:
             f"{discharge['Voltage'][-1]:.3f} V, short of the 2.5 V cut-off, "
             "so it did not measure the full capacity"
         )
+    return discharge
+
+
+def c20_capacity_ah(root: Path | None = None) -> float:
+    """Return the cell capacity in Ah, from the C/20 discharge at 25 degC.
+
+    A C/20 discharge is slow enough that almost no capacity is lost to
+    resistance, so it is the closest the dataset gets to the true capacity.
+    It measures 2.9949 Ah, from 4.17 V to the 2.5 V cut-off.
+
+    Timing caveat: the dataset README places a C/20 test right after break-in,
+    but the file in this download ran on 8-10 May 2017.  That is after all the
+    25 and 10 degC testing, and before 0, -10 and -20 degC.  The cell aged over
+    the campaign, so this one value slightly understates the capacity for the
+    March tests and slightly overstates it for the June tests.
+    """
+    discharge = c20_discharge(root)
     # A difference, not -Ah.min(): the log starts at +0.027 Ah after a top-up.
     return float(discharge["Ah"][0] - discharge["Ah"][-1])
+
+
+def c20_ocv_curve(root: Path | None = None) -> pl.DataFrame:
+    """Return the C/20 discharge as a pseudo-OCV curve: ``soc`` and ``ocv_v``.
+
+    ``soc`` runs from 0 (the 2.5 V cut-off) up to 1 (the start of the
+    discharge), counted against the same capacity as :func:`c20_capacity_ah`.
+    The voltage is measured under the small C/20 load, so it reads a few mV
+    below true OCV.  The ECM fit uses only OCV changes over one pulse, where
+    that offset cancels.  The curve is measured at 25 degC only, and is used
+    at every temperature.
+    """
+    discharge = c20_discharge(root)
+    capacity_ah = discharge["Ah"][0] - discharge["Ah"][-1]
+    return discharge.select(
+        (1 + (pl.col("Ah") - pl.col("Ah").first()) / capacity_ah).alias("soc"),
+        pl.col("Voltage").alias("ocv_v"),
+    ).sort("soc")
 
 
 def add_soc(frame: pl.DataFrame, capacity_ah: float) -> pl.DataFrame:
@@ -334,10 +385,12 @@ def build_processed(
 ) -> dict[str, Path]:
     """Concatenate each split into one parquet file and write three files.
 
-    ``fit.parquet`` holds the HPPC pulse logs, and is the only data the ECM
-    fit may read.  ``validation.parquet`` holds every drive-cycle log, held
-    out.  ``manifest.parquet`` has one row per source log.  Both data files
-    gain a ``soc`` column, counted against :func:`c20_capacity_ah`.
+    ``fit.parquet`` holds the HPPC pulse logs (pulses and rests, no
+    step-downs).  The fit also reads the step-down logs and the C/20 curve
+    from the raw files, but never the drive cycles.  ``validation.parquet``
+    holds every drive-cycle log, held out.  ``manifest.parquet`` has one row
+    per source log.  Both data files gain a ``soc`` column, counted against
+    :func:`c20_capacity_ah`.
 
     ``Time`` restarts at zero in every log, so group by ``source_file`` before
     integrating anything.  Each fit and each validation run is scoped to a
@@ -414,7 +467,7 @@ def _read(name: str, out_dir: Path | None) -> pl.DataFrame:
     path = (out_dir if out_dir is not None else processed_root()) / name
     if not path.is_file():
         raise FileNotFoundError(
-            f"{path} not found; build it with 'uv run python -m battery_sandbox.data'"
+            f"{path} not found; build it with 'uv run python -m ecm_hppc_granularity.data'"
         )
     return pl.read_parquet(path)
 

@@ -10,7 +10,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from battery_sandbox import data
+from ecm_hppc_granularity import data
 
 TEMPERATURES = (-20, -10, 0, 10, 25)
 
