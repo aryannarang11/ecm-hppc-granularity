@@ -14,21 +14,21 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from ecm_hppc_granularity.hppc_study import C_RATES, TEST_STEPS, lowest_pulse
+from ecm_hppc_granularity.hppc_study import C_RATES, GRANULARITIES, lowest_pulse
 from ecm_hppc_granularity.plots import MUTED, TEMP_ORDER, color_bar, draw_grid
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> None:
-    fig, axes = plt.subplots(1, len(TEST_STEPS), figsize=(12, 3.8), sharey=True)
-    for ax, step in zip(axes, TEST_STEPS, strict=True):
-        lowest = lowest_pulse(step)
+    fig, axes = plt.subplots(1, len(GRANULARITIES), figsize=(12, 3.8), sharey=True)
+    for ax, granularity in zip(axes, GRANULARITIES, strict=True):
+        lowest = lowest_pulse(granularity)
         grid = np.array(
             [[lowest.get((t, c), np.nan) for t in TEMP_ORDER] for c in C_RATES]
         )
         image = draw_grid(
-            ax, grid, [f"{c:g} C" for c in C_RATES], f"{step} % granularity"
+            ax, grid, [f"{c:g} C" for c in C_RATES], f"{granularity} % granularity"
         )
     color_bar(fig, image, axes, "lowest pulse SOC")
     fig.suptitle(

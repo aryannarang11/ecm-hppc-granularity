@@ -1,11 +1,11 @@
 """The lambda cross-validation at 1 C.
 
-Usage: python scripts/lambda_cv.py                                             (the grid)
-       python scripts/lambda_cv.py LAMBDA_SOC LAMBDA_T FOLD SOC_STEP TEST_STEP  (one fit)
+Usage: python scripts/lambda_cv.py                                        (the grid)
+       python scripts/lambda_cv.py LAMBDA_SOC LAMBDA_T FOLD GRANULARITY  (one fit)
 
-SOC_STEP is the LUT's SOC node step in percent (1 = nodes every 1 %).
-TEST_STEP is the HPPC test step in percent: only the 1 C levels on that
-step are used (5 = all levels, as tested; 10; 20).
+GRANULARITY is the HPPC granularity, the SOC spacing of the pulse levels, in
+percent: only the 1 C pulses at the levels of that granularity are used (5 =
+all levels, as tested; 10; 20).  The LUT has its SOC nodes every 5 %.
 
 One fit removes the 1 C pulses of fold FOLD from the fit, fits the LUT with
 the other pulses, then scores the removed pulses with the fitted LUT.
@@ -20,11 +20,11 @@ Each removed pulse gets its own leftover voltage (a cell state, not a LUT
 value): weighted least squares with the LUT fixed, clipped to the fit's
 bounds.
 
-Writes data/cv/soc{LAMBDA_SOC}_t{LAMBDA_T}_f{FOLD}.pkl (with _n{SOC_STEP}
-added when the node step is not 1 %, and _s{TEST_STEP} when the test step is
-not 5 %), and a .log beside it.  The grid runs each fit in its own process, one at a time: one fit peaks
-at about 6 GB, and a process gives all of it back when it ends.  Fits that
-already have a result are skipped.  About 2 min per fit.
+Writes data/cv/soc{LAMBDA_SOC}_t{LAMBDA_T}_f{FOLD}_n5.pkl (with _s{GRANULARITY}
+added when the granularity is not 5 %), and a .log beside it.  The grid runs
+each fit in its own process, one at a time: one fit peaks at about 6 GB, and a
+process gives all of it back when it ends.  Fits that already have a result
+are skipped.  About 2 min per fit.
 """
 
 import pickle
@@ -37,64 +37,50 @@ import numpy as np
 import polars as pl
 
 from ecm_hppc_granularity import data, fit_ecm
-from ecm_hppc_granularity.hppc_study import levels, on_test_step
+from ecm_hppc_granularity.hppc_study import levels, on_granularity
 
 C_RATE = 1.0
 SOC_FOLDS = ("0", "1", "2", "3")
 TEMP_FOLDS = ("T-10", "T0", "T10")
 OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "cv"
 
-#: (lambda_SOC, lambda_T, fold, SOC node step in %): lambda_T on the
-#: temperature folds at lambda_SOC 3e-2, then lambda_SOC on the SOC folds at
-#: the chosen lambda_T (1e-4), then the 2 % and 5 % node steps.  A larger
-#: node step makes the same lambda_SOC act about step**3 times more strongly
-#: (the bend over a step grows with step**2, squared, over 1/step as many
-#: nodes), and lambda_T about step times more weakly (it is summed over the
-#: SOC nodes), so lambda_T is scaled by the step.  An earlier, wider
-#: lambda_SOC search used the earlier tau bounds; its results are in
-#: data/cv/old_tau_bounds/.  Then the 10 %
-#: and 20 % granularities at 5 % nodes and the chosen lambda_T.  At 20 % a test
-#: has at most 3 inner levels, so fold 3 is empty.
-GRID = [
-    (*run, 5)
-    for run in [
-        (3e-2, t, f, 1)
-        for t in (1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1)
-        for f in TEMP_FOLDS
-    ]
-    + [(s, 1e-4, f, 1) for s in (1e-2, 3e-2, 1e-1) for f in SOC_FOLDS]
-    + [(s, 2e-4, f, 2) for s in (1e-3, 3e-3, 1e-2, 3e-2) for f in SOC_FOLDS]
-    + [
-        (s, 5e-4, f, 5)
-        for s in (1e-5, 3e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1)
-        for f in SOC_FOLDS
-    ]
+#: SOC node step of the LUT in percent, as in fit_ecm.SOC_NODES.  It is in the
+#: result file names (_n5), as in the earlier runs that also tried other steps.
+NODE_STEP = 5
+LAMBDA_SOC_GRID = (1e-5, 3e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1)
+
+#: (lambda_SOC, lambda_T, fold, granularity): lambda_SOC on the SOC folds at
+#: lambda_T 5e-4, then lambda_T on the temperature folds at the chosen
+#: lambda_SOC (3e-4), then lambda_SOC for the 10 % and 20 % granularities.  At
+#: 20 % a test has at most 3 inner levels, so fold 3 is empty.
+GRID = (
+    [(s, 5e-4, f, 5) for s in LAMBDA_SOC_GRID for f in SOC_FOLDS]
     + [
         (3e-4, t, f, 5)
         for t in (5e-6, 5e-5, 5e-4, 5e-3, 5e-2, 5e-1, 5e0)
         for f in TEMP_FOLDS
     ]
-] + [
-    (s, 5e-4, f, 5, test_step)
-    for test_step in (10, 20)
-    for s in (1e-5, 3e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1)
-    for f in SOC_FOLDS[: 3 if test_step == 20 else 4]
-]
+    + [
+        (s, 5e-4, f, granularity)
+        for granularity in (10, 20)
+        for s in LAMBDA_SOC_GRID
+        for f in SOC_FOLDS[: 3 if granularity == 20 else 4]
+    ]
+)
 
 
 def result_path(
-    lambda_soc: float, lambda_t: float, fold: str, soc_step: int, test_step: int
+    lambda_soc: float, lambda_t: float, fold: str, granularity: int
 ) -> Path:
-    step = "" if soc_step == 1 else f"_n{soc_step}"
-    step += "" if test_step == 5 else f"_s{test_step}"
-    return OUT_DIR / f"soc{lambda_soc:.0e}_t{lambda_t:.0e}_f{fold}{step}.pkl"
+    suffix = f"_n{NODE_STEP}" + ("" if granularity == 5 else f"_s{granularity}")
+    return OUT_DIR / f"soc{lambda_soc:.0e}_t{lambda_t:.0e}_f{fold}{suffix}.pkl"
 
 
-def folds(labeled: pl.DataFrame, test_step: int) -> pl.DataFrame:
+def folds(labeled: pl.DataFrame, granularity: int) -> pl.DataFrame:
     """One row per used pulse at C_RATE, with its SOC ``fold`` (null: always fitted)."""
     return (
         levels(labeled)
-        .filter((pl.col("c_rate") == C_RATE) & on_test_step(test_step))
+        .filter((pl.col("c_rate") == C_RATE) & on_granularity(granularity))
         .sort("temp_degc", "soc", descending=[False, True])
         .with_columns(
             pl.int_range(pl.len()).over("temp_degc").alias("i"),
@@ -138,14 +124,12 @@ def score(
     }
 
 
-def fit_fold(
-    lambda_soc: float, lambda_t: float, fold: str, soc_step: int, test_step: int
-) -> None:
+def fit_fold(lambda_soc: float, lambda_t: float, fold: str, granularity: int) -> None:
     labeled = fit_ecm.label_pulses(
         data.load_fit(), capacity_ah=data.load_manifest()["capacity_ah"][0]
     )
     curve = data.c20_ocv_curve()
-    pulses = folds(labeled, test_step)
+    pulses = folds(labeled, granularity)
     if fold in TEMP_FOLDS:
         removed = pulses.filter(pl.col("temp_degc") == int(fold[1:]))
     else:
@@ -160,10 +144,7 @@ def fit_fold(
     )
 
     start = time.time()
-    soc_nodes = np.linspace(0.0, 1.0, 100 // soc_step + 1)
-    lut, diag = fit_ecm.fit_lut(
-        train, curve, C_RATE, lambda_soc, lambda_t, soc_nodes=soc_nodes
-    )
+    lut, diag = fit_ecm.fit_lut(train, curve, C_RATE, lambda_soc, lambda_t)
     fit_s = time.time() - start
 
     def window(source_file: str, pulse_id: int) -> pl.DataFrame:
@@ -192,14 +173,14 @@ def fit_fold(
     check_mv = abs(np.sqrt(check["mse_pulse"]) - first["rmse_pulse_mv"])
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    with open(result_path(lambda_soc, lambda_t, fold, soc_step, test_step), "wb") as f:
+    with open(result_path(lambda_soc, lambda_t, fold, granularity), "wb") as f:
         pickle.dump(
             {
                 "lambda_soc": lambda_soc,
                 "lambda_t": lambda_t,
                 "fold": fold,
-                "soc_step": soc_step,
-                "test_step": test_step,
+                "soc_step": NODE_STEP,
+                "granularity": granularity,
                 "tau_ranges": fit_ecm.TAU_RANGES_S,
                 "lut": lut,
                 "fit_pulses": diag.pulses,
@@ -212,7 +193,7 @@ def fit_fold(
         )
     print(
         f"lambda_soc {lambda_soc:g} lambda_t {lambda_t:g} fold {fold} "
-        f"nodes {soc_step} %, test step {test_step} %: "
+        f"{granularity} % granularity: "
         f"{diag.status}, {diag.iterations} it, {fit_s:.0f} s, {len(held)} removed, "
         f"score check {check_mv:.1e} mV",
         flush=True,
@@ -239,13 +220,12 @@ def run_grid() -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 6:
+    if len(sys.argv) == 5:
         fit_fold(
             float(sys.argv[1]),
             float(sys.argv[2]),
             sys.argv[3],
             int(sys.argv[4]),
-            int(sys.argv[5]),
         )
     else:
         run_grid()

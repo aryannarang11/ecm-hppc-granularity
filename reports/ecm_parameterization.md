@@ -45,7 +45,7 @@ $$
 V_k[n+1] = V_k[n]\, e^{-\Delta t/\tau_k} + I[n]\, R_k \left(1 - e^{-\Delta t/\tau_k}\right)
 $$
 
-The parameters ($R_0$, $R_1$, $\tau_1$, $R_2$, $\tau_2$) come from look-up tables (LUTs), one per pulse C-rate (0.5, 1, 1.9 and 3.9 C), because cell resistance components can vary with current. Each LUT has a node every 5 % SOC at each of the five test temperatures. We use 5 % spacing for the SOC index because the smallest step-down in the test is 5 %. To read a parameter p at a given SOC, temperature and current:
+The parameters ($R_0$, $R_1$, $\tau_1$, $R_2$, $\tau_2$) come from look-up tables (LUTs), one per pulse C-rate (0.5, 1, 1.9 and 3.9 C), because cell resistance components can vary with current. Each LUT has a node every 5 % SOC at each of the five test temperatures. We use 5 % node spacing for SOC because the smallest step-down in the test is 5 %, meaning the pulse sets are at least 5 % SOC apart and so we would not gain much by using a smaller LUT node spacing. To read a parameter p at a given SOC, temperature and current:
 
 1. **SOC and temperature:** ln(p) is interpolated linearly in SOC and in 1/T
    (T in kelvin), in each LUT. The log keeps p positive, and 1/T follows the
@@ -223,7 +223,7 @@ The following test-related changes could help improve the model accuracy:
 ## Assumptions
 
 - **OCV vs SOC profile:** the 25 °C C/20 discharge curve is a good approximation of the OCV at all temperatures (no entropic heat coefficient or hysteresis is considered).
-- **Degradation:** No significant degradation over the course of the 3.5 months during which the HPPC, C/20, and drive-cycle tests took place; cell capacity does not change.
+- **Degradation:** No significant degradation during the HPPC, C/20 and drive-cycle tests (about 3.5 months); cell capacity does not change. The dataset README reports that the 1 C capacity fell from 2.8 to 2.3 Ah over the full campaign (about 110 cycles), but it was measured only at the end, after more tests that this study does not use. The HPPC and drive-cycle tests ran from 25 °C down to −20 °C, so the cold tests come from a more aged cell than the warm tests.
 - **Start SOC:** HPPC tests start at SOC 1.0. Drive cycles start at the SOC
   of their measured rest voltage looked up on the C/20 pseudo-OCV profile.
 - **Temperature:** the parameters follow the measured skin temperature.

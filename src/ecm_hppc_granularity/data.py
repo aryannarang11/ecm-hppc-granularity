@@ -6,7 +6,8 @@ be used to fit and validate an R02RC ECM. This module locates the datafiles,
 loads the important files into dataframes, adds an SOC column, and writes them
 into appended parquet files.
 Two processed files are created:
-1. fit.parquet: contains the HPPC pulse files, which are used to fit the ECM
+1. fit.parquet: contains the HPPC pulse files (pulses and rests, no step-downs),
+   which are used to fit the ECM
 2. validation.parquet: contains the drive-cycle files, which are held out for validation.
 
 To create these processed files, run the following command:
@@ -384,10 +385,12 @@ def build_processed(
 ) -> dict[str, Path]:
     """Concatenate each split into one parquet file and write three files.
 
-    ``fit.parquet`` holds the HPPC pulse logs, and is the only data the ECM
-    fit may read.  ``validation.parquet`` holds every drive-cycle log, held
-    out.  ``manifest.parquet`` has one row per source log.  Both data files
-    gain a ``soc`` column, counted against :func:`c20_capacity_ah`.
+    ``fit.parquet`` holds the HPPC pulse logs (pulses and rests, no
+    step-downs).  The fit also reads the step-down logs and the C/20 curve
+    from the raw files, but never the drive cycles.  ``validation.parquet``
+    holds every drive-cycle log, held out.  ``manifest.parquet`` has one row
+    per source log.  Both data files gain a ``soc`` column, counted against
+    :func:`c20_capacity_ah`.
 
     ``Time`` restarts at zero in every log, so group by ``source_file`` before
     integrating anything.  Each fit and each validation run is scoped to a

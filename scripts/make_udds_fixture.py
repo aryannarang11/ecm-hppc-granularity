@@ -2,7 +2,7 @@
 
 Usage: python scripts/make_udds_fixture.py
 
-Writes tests/fixtures/udds_25degc_s5.npz: the 5 % step LUTs of the four
+Writes tests/fixtures/udds_25degc_s5.npz: the 5 % granularity LUTs of the four
 C-rates (data/luts/), their pulse currents, the C/20 curve, and the first
 FIXTURE_S seconds of the 25 degC UDDS log as drive_cycles.py scores it (from
 the last rest row, with its start SOC).  Prints the RMS error of that piece,

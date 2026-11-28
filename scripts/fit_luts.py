@@ -1,15 +1,16 @@
 """Fit the final LUT of one C-rate, with its qualified pulses and the step-downs.
 
-Usage: python scripts/fit_luts.py C_RATE [TEST_STEP] [--no-step-down-factor]
+Usage: python scripts/fit_luts.py C_RATE [GRANULARITY] [--no-step-down-factor]
        [--lambda-t VALUE]
 
-TEST_STEP is the HPPC test step in percent (5 = all levels, as tested; 10;
-20): only the pulses at the levels on that step are used.  The step-down
+GRANULARITY is the HPPC granularity, the SOC spacing of the pulse levels, in
+percent (5 = all levels, as tested; 10; 20): only the pulses at the levels of
+that granularity are used.  The step-down
 discharges between the pulse sets (0.87 A for up to 18 min, then 30 min of
 rest) join the fit as windows of their own, so the slow branch also sees a
 sustained current.  A step-down is used only when:
 
-* it follows a pulse set on the test step (a coarse test does not see the
+* it follows a pulse set of the granularity (a coarse test does not see the
   levels it skipped; its step-downs are shorter than in a real coarse test);
 * it ends at or above the lowest used pulse of this C-rate at its
   temperature.  The step-downs are logged every 60 s, so they cannot split
@@ -21,11 +22,11 @@ they join the fits of all C-rates.  R0 + R1 falls as the current rises, so in
 a high C-rate fit the fast resistances are too small for a step-down, and R2
 takes the missing loss.  So in the step-down rows, log R0 and log R1 get a
 fixed shift: log(R0 + R1) at the step-down current minus log(R0 + R1) at the
-fit's pulse current, from the LUTs fitted without it (same test step).  Along the
+fit's pulse current, from the LUTs fitted without it (same granularity).  Along the
 current, log(R0 + R1) is linear in I through the pulse currents, and
 continues below 1.45 A along the 0.5-1 C line.
 
-So the LUTs take two passes per test step:
+So the LUTs take two passes per granularity:
 
 1. ``--no-step-down-factor``: the same fit without the shift, for all four
    C-rates.  Writes data/luts/no_step_down_factor/.
@@ -37,8 +38,8 @@ depend on it.  The LUT then goes to data/luts/lambda_t_check/{VALUE}/, so it
 does not replace a final LUT.
 
 Uses the smoothing weights from the cross-validation
-(reports/ecm_parameterization.md#smoothing).  Writes {C_RATE}C.pkl (with _s{TEST_STEP}
-added when the step is not 5 %): the Lut and the FitDiagnostics.  One fit peaks at about 6 GB, so fit one LUT at a time.
+(reports/ecm_parameterization.md#smoothing).  Writes {C_RATE}C.pkl (with _s{GRANULARITY}
+added when the granularity is not 5 %): the Lut and the FitDiagnostics.  One fit peaks at about 6 GB, so fit one LUT at a time.
 """
 
 import pickle
@@ -54,21 +55,21 @@ from ecm_hppc_granularity.hppc_study import (
     C_RATES,
     levels,
     load_luts,
-    on_test_step,
+    on_granularity,
     pulse_currents,
 )
 
-#: lambda_SOC by test step, from the cross-validation at 1 C.
+#: lambda_SOC by granularity, from the cross-validation at 1 C.
 LAMBDA_SOC = {5: 3e-4, 10: 3e-3, 20: 1e-3}
 LAMBDA_T = 5e-4
 OUT_DIR = Path(__file__).resolve().parents[1] / "data" / "luts"
 NO_FACTOR_DIR = OUT_DIR / "no_step_down_factor"
 
 
-def fast_factor(windows: pl.DataFrame, c_rate: float, test_step: int) -> pl.Series:
+def fast_factor(windows: pl.DataFrame, c_rate: float, granularity: int) -> pl.Series:
     """log_fast_factor of each step-down row (see the module docstring)."""
     try:
-        luts = load_luts(test_step, NO_FACTOR_DIR)
+        luts = load_luts(granularity, NO_FACTOR_DIR)
     except FileNotFoundError as error:
         raise SystemExit(
             f"{error}  Run the --no-step-down-factor fits first."
@@ -99,7 +100,7 @@ def step_downs(
     frame: pl.DataFrame,
     labeled: pl.DataFrame,
     c_rate: float,
-    test_step: int,
+    granularity: int,
     factor: bool = True,
 ) -> pl.DataFrame:
     """The step-down windows this fit uses, with ``c_rate`` set to the fit's."""
@@ -118,7 +119,7 @@ def step_downs(
         .sort("start")
     )
     lowest = (
-        sets.filter((pl.col("c_rate") == c_rate) & on_test_step(test_step))
+        sets.filter((pl.col("c_rate") == c_rate) & on_granularity(granularity))
         .group_by("temp_degc")
         .agg(pl.col("soc").min().alias("lowest"))
     )
@@ -140,24 +141,26 @@ def step_downs(
         )
         .join(lowest, on="temp_degc")
         # The step-down ending at the lowest pulse differs from it by rounding.
-        .filter(on_test_step(test_step) & (pl.col("end") >= pl.col("lowest") - 1e-9))
+        .filter(
+            on_granularity(granularity) & (pl.col("end") >= pl.col("lowest") - 1e-9)
+        )
     )
     windows = windows.join(summary.select(key), on=key, how="semi")
     windows = windows.with_columns(pl.lit(c_rate).alias("c_rate"))
     if not factor:
         return windows.with_columns(pl.lit(0.0).alias("log_fast_factor"))
-    return windows.with_columns(fast_factor(windows, c_rate, test_step))
+    return windows.with_columns(fast_factor(windows, c_rate, granularity))
 
 
 def main(
-    c_rate: float, test_step: int, factor: bool, lambda_t: float = LAMBDA_T
+    c_rate: float, granularity: int, factor: bool, lambda_t: float = LAMBDA_T
 ) -> None:
     frame = data.load_fit()
     labeled = fit_ecm.label_pulses(
         frame, capacity_ah=data.load_manifest()["capacity_ah"][0]
     )
-    used = levels(labeled).filter(on_test_step(test_step))
-    windows = step_downs(frame, labeled, c_rate, test_step, factor)
+    used = levels(labeled).filter(on_granularity(granularity))
+    windows = step_downs(frame, labeled, c_rate, granularity, factor)
     labeled = pl.concat(
         [
             labeled.join(
@@ -171,19 +174,19 @@ def main(
     )
     start = time.time()
     lut, diag = fit_ecm.fit_lut(
-        labeled, data.c20_ocv_curve(), c_rate, LAMBDA_SOC[test_step], lambda_t
+        labeled, data.c20_ocv_curve(), c_rate, LAMBDA_SOC[granularity], lambda_t
     )
     fit_s = time.time() - start
     out_dir = OUT_DIR if factor else NO_FACTOR_DIR
     if lambda_t != LAMBDA_T:
         out_dir = OUT_DIR / "lambda_t_check" / f"{lambda_t:g}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    step = "" if test_step == 5 else f"_s{test_step}"
-    with open(out_dir / f"{c_rate:g}C{step}.pkl", "wb") as f:
+    suffix = "" if granularity == 5 else f"_s{granularity}"
+    with open(out_dir / f"{c_rate:g}C{suffix}.pkl", "wb") as f:
         pickle.dump({"lut": lut, "diagnostics": diag, "fit_s": fit_s}, f)
     n_step_downs = windows.select("source_file", "pulse_id").n_unique()
     print(
-        f"{c_rate:g} C, test step {test_step} %: {diag.status}, "
+        f"{c_rate:g} C, {granularity} % granularity: {diag.status}, "
         f"{diag.iterations} it, {fit_s:.0f} s, "
         f"{len(diag.pulses) - n_step_downs} pulses + {n_step_downs} step-downs, "
         f"nodes at bound {diag.nodes_at_bound}, "

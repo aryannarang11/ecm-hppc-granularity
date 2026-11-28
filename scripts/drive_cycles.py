@@ -1,6 +1,6 @@
-"""Score the LUTs of one or more HPPC test steps on the held-out drive cycles.
+"""Score the LUTs of one or more HPPC granularities on the held-out drive cycles.
 
-Usage: python scripts/drive_cycles.py [TEST_STEP ...]   (default: 5 10 20)
+Usage: python scripts/drive_cycles.py [GRANULARITY ...]   (default: 5 10 20)
 
 For each drive-cycle log in data/processed/validation.parquet:
 
@@ -11,17 +11,17 @@ For each drive-cycle log in data/processed/validation.parquet:
   the log, or, when the log starts under load, the last row of the pause log
   that ends just before it.  A log with neither is not scored (0 degC
   Cycle_1 and Cycle_2: the dataset has no pause log before them).
-* The parameters of each row come from the 4 LUTs of the test step
+* The parameters of each row come from the 4 LUTs of the granularity
   (data/luts/), read at the row's SOC and measured cell temperature.  Along
   the current, the log values are interpolated between the two pulse
   currents on each side of |I|, with the weight linear in I, and clamped
   outside the pulse currents.  Regen uses the discharge LUTs at |I|.
 * V = C/20 OCV(SOC) + I * R0 + the RC voltages, which start at 0.
 
-Writes data/drive/scores_s{TEST_STEP}.parquet, one row per log: the RMS
+Writes data/drive/scores_s{GRANULARITY}.parquet, one row per log: the RMS
 voltage error over the whole log (from the rest row), and over the rows at or above the lowest
-pulse SOC of the test step at that temperature (any C-rate).  Also writes
-data/drive/sim_s{TEST_STEP}.parquet with the simulated voltage of each row.
+pulse SOC of the granularity at that temperature (any C-rate).  Also writes
+data/drive/sim_s{GRANULARITY}.parquet with the simulated voltage of each row.
 """
 
 import sys
@@ -71,20 +71,20 @@ def pause_rest_voltage(source_file: str, start) -> float | None:
     return float(pause["Voltage"][-1])
 
 
-def lowest_pulse_soc(test_step: int) -> dict[int, float]:
+def lowest_pulse_soc(granularity: int) -> dict[int, float]:
     """Lowest SOC of the pulses used at each temperature, any C-rate."""
     lowest = {}
-    for (temp, _), soc in lowest_pulse(test_step).items():
+    for (temp, _), soc in lowest_pulse(granularity).items():
         lowest[temp] = min(soc, lowest.get(temp, soc))
     return lowest
 
 
-def score_step(
-    test_step: int, cycles: pl.DataFrame, currents: np.ndarray, curve: pl.DataFrame
+def score_granularity(
+    granularity: int, cycles: pl.DataFrame, currents: np.ndarray, curve: pl.DataFrame
 ) -> None:
-    luts = load_luts(test_step)
+    luts = load_luts(granularity)
     capacity_ah = data.load_manifest()["capacity_ah"][0]
-    soc_low = lowest_pulse_soc(test_step)
+    soc_low = lowest_pulse_soc(granularity)
     scores, sims = [], []
     for (source_file,), log in cycles.group_by("source_file", maintain_order=True):
         t, i, v, ah, temp = (
@@ -120,11 +120,11 @@ def score_step(
         sims.append(log.select("source_file", "Time").with_columns(simulated=sim))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     result = pl.DataFrame(scores).sort("temp_degc", "cycle")
-    result.write_parquet(OUT_DIR / f"scores_s{test_step}.parquet")
-    pl.concat(sims).write_parquet(OUT_DIR / f"sim_s{test_step}.parquet")
+    result.write_parquet(OUT_DIR / f"scores_s{granularity}.parquet")
+    pl.concat(sims).write_parquet(OUT_DIR / f"sim_s{granularity}.parquet")
     pl.Config.set_tbl_rows(60)
     print(
-        f"test step {test_step} %:",
+        f"{granularity} % granularity:",
         result.select(
             "temp_degc", "cycle", "rms_mv", "rms_above_mv", "max_abs_mv"
         ).with_columns(pl.selectors.ends_with("_mv").round(1)),
@@ -132,7 +132,7 @@ def score_step(
     )
 
 
-def main(test_steps: list[int]) -> None:
+def main(granularities: list[int]) -> None:
     by_rate = pulse_currents()
     currents = np.array([by_rate[c] for c in C_RATES])
     curve = data.c20_ocv_curve()
@@ -172,8 +172,8 @@ def main(test_steps: list[int]) -> None:
     cycles = cycles.with_columns(pl.col("source_file").cast(pl.String)).join(
         pl.DataFrame(starts), on="source_file"
     )
-    for test_step in test_steps:
-        score_step(test_step, cycles, currents, curve)
+    for granularity in granularities:
+        score_granularity(granularity, cycles, currents, curve)
 
 
 if __name__ == "__main__":

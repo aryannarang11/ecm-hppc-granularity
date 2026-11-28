@@ -9,7 +9,7 @@ per temperature, one bar group per profile, one bar per granularity.
 Each bar has two parts.  The solid part is the RMS error over the rows inside
 the data: the LUTs that the row uses (at its current, as in drive_cycles.py)
 have pulses at or below its SOC.  The limits are those of the 20 % granularity, the
-highest, for all three steps, so all steps get scores on the same rows.  The
+highest, for all three granularities, so all of them get scores on the same rows.  The
 hatched part goes up to the RMS error over the whole cycle.
 
 A profile with more than one file at a temperature (HWFTa and HWFTb at
@@ -25,7 +25,7 @@ import polars as pl
 from ecm_hppc_granularity import data
 from ecm_hppc_granularity.hppc_study import (
     C_RATES,
-    TEST_STEPS,
+    GRANULARITIES,
     lowest_pulse,
     pulse_currents,
 )
@@ -35,10 +35,10 @@ ROOT = Path(__file__).resolve().parents[1]
 TEMPS = (25, 10, 0, -10, -20)
 PROFILES = ("UDDS", "LA92", "NN", "US06", "HWFET")
 PROFILES += tuple(f"Cycle_{k}" for k in range(1, 5))
-#: The test step whose pulse limits set the mask for all steps.
-MASK_STEP = 20
-#: Ordinal steps 250 / 450 / 650 of the dataviz blue ramp: finer step, lighter.
-STEP_COLOR = {5: "#86b6ef", 10: "#2a78d6", 20: "#104281"}
+#: The granularity whose pulse limits set the mask for all granularities.
+MASK_GRANULARITY = 20
+#: Ordinal steps 250 / 450 / 650 of the dataviz blue ramp: finer spacing, lighter.
+GRANULARITY_COLOR = {5: "#86b6ef", 10: "#2a78d6", 20: "#104281"}
 
 
 def in_data(
@@ -57,14 +57,14 @@ def in_data(
 
 
 def scores() -> pl.DataFrame:
-    """Mean RMS error (mV) by test step, temperature and profile.
+    """Mean RMS error (mV) by granularity, temperature and profile.
 
     ``rms_mv`` over the whole cycle, ``rms_in_mv`` over the rows in the data.
     """
     capacity_ah = data.load_manifest()["capacity_ah"][0]
     by_rate = pulse_currents()
     currents = np.array([by_rate[c] for c in C_RATES])
-    lowest = lowest_pulse(MASK_STEP)
+    lowest = lowest_pulse(MASK_GRANULARITY)
     # The simulations hold the last rows of each log, in the same order, so
     # rows are matched by their position from the log end (some times repeat).
     from_end = pl.int_range(pl.len(), 0, -1).over("source_file").alias("from_end")
@@ -72,7 +72,7 @@ def scores() -> pl.DataFrame:
         pl.read_parquet(ROOT / "data" / "drive" / f"sim_s{s}.parquet")
         .with_columns(from_end)
         .rename({"simulated": f"sim_{s}"})
-        for s in TEST_STEPS
+        for s in GRANULARITIES
     ]
     key = ["source_file", "from_end"]
     rows = (
@@ -106,11 +106,11 @@ def scores() -> pl.DataFrame:
             currents,
             lowest,
         )
-        for step in TEST_STEPS:
-            e = 1000 * (log[f"sim_{step}"] - log["Voltage"]).to_numpy()
+        for granularity in GRANULARITIES:
+            e = 1000 * (log[f"sim_{granularity}"] - log["Voltage"]).to_numpy()
             out.append(
                 {
-                    "step": step,
+                    "granularity": granularity,
                     "temp_degc": log["temp_degc"][0],
                     "cycle": log["cycle"][0],
                     "rms_mv": float(np.sqrt(np.mean(e**2))),
@@ -121,7 +121,7 @@ def scores() -> pl.DataFrame:
     return (
         pl.DataFrame(out)
         .with_columns(pl.col("cycle").str.replace(r"^HWFT[ab]$", "HWFET"))
-        .group_by("step", "temp_degc", "cycle")
+        .group_by("granularity", "temp_degc", "cycle")
         .agg(pl.col("rms_mv", "rms_in_mv", "share_in").mean())
     )
 
@@ -130,24 +130,29 @@ def main() -> None:
     table = scores()
     rms, rms_in = {}, {}
     for r in table.iter_rows(named=True):
-        rms[r["step"], r["temp_degc"], r["cycle"]] = r["rms_mv"]
-        rms_in[r["step"], r["temp_degc"], r["cycle"]] = r["rms_in_mv"]
+        rms[r["granularity"], r["temp_degc"], r["cycle"]] = r["rms_mv"]
+        rms_in[r["granularity"], r["temp_degc"], r["cycle"]] = r["rms_in_mv"]
     x = np.arange(len(PROFILES))
     width = 0.26
     fig, axes = plt.subplots(len(TEMPS), 1, figsize=(10, 12), sharex=True)
     for ax, temp in zip(axes, TEMPS, strict=True):
-        for k, step in enumerate(TEST_STEPS):
-            whole = np.array([rms.get((step, temp, p), np.nan) for p in PROFILES])
-            inside = np.array([rms_in.get((step, temp, p), np.nan) for p in PROFILES])
+        for k, granularity in enumerate(GRANULARITIES):
+            whole = np.array(
+                [rms.get((granularity, temp, p), np.nan) for p in PROFILES]
+            )
+            inside = np.array(
+                [rms_in.get((granularity, temp, p), np.nan) for p in PROFILES]
+            )
             at = x + (k - 1) * width
+            color = GRANULARITY_COLOR[granularity]
             ax.bar(
                 at,
                 inside,
                 width * 0.92,  # a small surface gap between bars
-                color=STEP_COLOR[step],
-                edgecolor=STEP_COLOR[step],  # the same outline as the hatched part
+                color=color,
+                edgecolor=color,  # the same outline as the hatched part
                 lw=0.8,
-                label=f"{step} % granularity",
+                label=f"{granularity} % granularity",
             )
             # The whole-cycle error, as a hatched extension (or a line, if lower).
             ax.bar(
@@ -156,10 +161,10 @@ def main() -> None:
                 width * 0.92,
                 bottom=inside,
                 color="none",
-                edgecolor=STEP_COLOR[step],
+                edgecolor=color,
                 hatch="////",
                 lw=0.8,
-                label="whole cycle" if k == len(TEST_STEPS) - 1 else None,
+                label="whole cycle" if k == len(GRANULARITIES) - 1 else None,
             )
             lower = whole < inside
             ax.hlines(
@@ -171,7 +176,7 @@ def main() -> None:
             )
         top = ax.get_ylim()[1]
         for i, p in enumerate(PROFILES):
-            if all(np.isnan(rms.get((s, temp, p), np.nan)) for s in TEST_STEPS):
+            if all(np.isnan(rms.get((s, temp, p), np.nan)) for s in GRANULARITIES):
                 ax.text(i, 0.04 * top, "no score", ha="center", color=MUTED, fontsize=8)
         ax.set_title(f"{temp} °C", loc="left", color=INK, fontsize=11)
         ax.set_ylabel("RMS error (mV)", color=INK)
@@ -201,14 +206,14 @@ def main() -> None:
     print(f"wrote {out}")
     print(
         "mean over profiles, mV (whole cycle / in the data):",
-        table.group_by("step", "temp_degc")
+        table.group_by("granularity", "temp_degc")
         .agg(
             pl.format(
                 "{} / {}", *(pl.col(c).mean().round(1) for c in ("rms_mv", "rms_in_mv"))
             ).alias("rms")
         )
-        .pivot(on="temp_degc", index="step", values="rms", sort_columns=True)
-        .sort("step"),
+        .pivot(on="temp_degc", index="granularity", values="rms", sort_columns=True)
+        .sort("granularity"),
     )
 
 

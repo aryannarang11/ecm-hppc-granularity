@@ -6,7 +6,8 @@ reports/figures/granularity_cv.png: lambda_SOC for each HPPC granularity.
 Reads data/cv/*.pkl from scripts/lambda_cv.py.  Score = sqrt(mean over the
 removed pulses of (MSE_pulse + MSE_rest) / 2): each pulse counts once, and its
 pulse and rest count equally, as in the fit cost.  The SOC folds and the
-temperature folds are scored apart.  Only the chosen SOC node step is shown.
+temperature folds are scored apart.  Only the runs with 5 % SOC nodes are shown
+(older runs also tried 1 % and 2 %).
 A lambda value is shown only when all its folds are done.
 """
 
@@ -20,7 +21,7 @@ from matplotlib.ticker import FixedLocator, NullFormatter, NullLocator, ScalarFo
 ROOT = Path(__file__).resolve().parents[1]
 CHOSEN_SOC, CHOSEN_T, CHOSEN_STEP = 3e-4, 5e-4, 5
 #: Chosen lambda_SOC by granularity (SOC % between pulse levels), as in
-#: scripts/fit_luts.py.  The CV runs store the granularity as "test_step".
+#: scripts/fit_luts.py.  Older CV runs store the granularity as "test_step".
 CHOSEN_SOC_BY_GRANULARITY = {5: 3e-4, 10: 3e-3, 20: 1e-3}
 #: Folds by kind; at 20 % granularity fold 3 is empty.
 N_FOLDS = {"soc": 4, "temp": 3, "soc20": 3}
@@ -44,7 +45,9 @@ def load() -> pl.DataFrame:
                 pl.lit(run["lambda_t"]).alias("lambda_t"),
                 pl.lit(str(run["fold"])).alias("fold"),
                 pl.lit(run.get("soc_step", 1)).alias("soc_step"),
-                pl.lit(run.get("test_step", 5)).alias("test_step"),
+                pl.lit(run.get("granularity", run.get("test_step", 5))).alias(
+                    "granularity"
+                ),
                 pl.lit("temp" if str(run["fold"]).startswith("T") else "soc").alias(
                     "kind"
                 ),
@@ -74,7 +77,7 @@ def scores(held: pl.DataFrame, by: str) -> pl.DataFrame:
 
 def n_folds_key(held: pl.DataFrame) -> str:
     kind = held["kind"][0]
-    return kind + ("20" if kind == "soc" and held["test_step"][0] == 20 else "")
+    return kind + ("20" if kind == "soc" and held["granularity"][0] == 20 else "")
 
 
 def style_axis(ax: plt.Axes, values: pl.Series) -> None:
@@ -100,11 +103,11 @@ def plot_granularities(soc: pl.DataFrame, out: Path) -> None:
     """lambda_SOC score curves of all granularities on one axis, chosen values ringed."""
     fig, ax = plt.subplots(figsize=(7, 4.5))
     curves = {
-        step: scores(soc.filter(pl.col("test_step") == step), "lambda_soc")
-        for step in GRANULARITY_STYLE
+        g: scores(soc.filter(pl.col("granularity") == g), "lambda_soc")
+        for g in GRANULARITY_STYLE
     }
-    for step, s in curves.items():
-        name, color, marker = GRANULARITY_STYLE[step]
+    for g, s in curves.items():
+        name, color, marker = GRANULARITY_STYLE[g]
         ax.plot(
             s["lambda_soc"],
             s["score_mv"],
@@ -117,7 +120,7 @@ def plot_granularities(soc: pl.DataFrame, out: Path) -> None:
             zorder=3,
             label=f"{name} ({s['pulses'].max()} removed pulses)",
         )
-        c = s.filter(pl.col("lambda_soc") == CHOSEN_SOC_BY_GRANULARITY[step])
+        c = s.filter(pl.col("lambda_soc") == CHOSEN_SOC_BY_GRANULARITY[g])
         x, y = c["lambda_soc"][0], c["score_mv"][0]
         ax.plot(x, y, "o", ms=14, mfc="none", mec=INK, mew=1.5, zorder=4)
         ax.annotate(
@@ -209,10 +212,10 @@ def plot(panels: list[tuple[pl.DataFrame, str, float, str, str]], out: Path) -> 
 
 def main() -> None:
     held = load().filter(pl.col("soc_step") == CHOSEN_STEP)
-    all_steps = held.filter(
+    all_granularities = held.filter(
         (pl.col("kind") == "soc") & (pl.col("lambda_t") == CHOSEN_T)
     )
-    held = held.filter(pl.col("test_step") == 5)
+    held = held.filter(pl.col("granularity") == 5)
     soc = held.filter((pl.col("kind") == "soc") & (pl.col("lambda_t") == CHOSEN_T))
     temp = held.filter(
         (pl.col("kind") == "temp") & (pl.col("lambda_soc") == CHOSEN_SOC)
@@ -252,7 +255,9 @@ def main() -> None:
         ],
         ROOT / "reports" / "figures" / "lambda_cv.png",
     )
-    plot_granularities(all_steps, ROOT / "reports" / "figures" / "granularity_cv.png")
+    plot_granularities(
+        all_granularities, ROOT / "reports" / "figures" / "granularity_cv.png"
+    )
 
 
 if __name__ == "__main__":
